@@ -2,6 +2,7 @@
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -226,8 +227,14 @@ class TimetableConfigurationViewSet(viewsets.ModelViewSet):
         )
 
 
+class LargeResultsSetPagination(PageNumberPagination):
+    page_size = 500
+    max_page_size = 2000
+
+
 class TimeSlotViewSet(viewsets.ModelViewSet):
     permission_classes = [IsManagerOrReadOnly]
+    pagination_class = LargeResultsSetPagination
     queryset = TimeSlot.objects.select_related("configuration").all()
     serializer_class = TimeSlotSerializer
     filterset_fields = ["configuration", "day_of_week", "is_lunch_break", "is_active"]

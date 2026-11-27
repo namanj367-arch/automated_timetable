@@ -10,8 +10,19 @@ import { extractApiError } from '../../services/api';
 import {
   createConfiguration,
   fetchConfigurations,
+  updateConfiguration,
 } from '../../services/masterService';
 import type { TimetableConfiguration } from '../../types/api';
+
+const WEEKDAYS = [
+  { value: 0, label: 'Mon' },
+  { value: 1, label: 'Tue' },
+  { value: 2, label: 'Wed' },
+  { value: 3, label: 'Thu' },
+  { value: 4, label: 'Fri' },
+  { value: 5, label: 'Sat' },
+  { value: 6, label: 'Sun' },
+];
 
 interface ConfigFormValues {
   name: string;
@@ -24,23 +35,27 @@ interface ConfigFormValues {
   is_default: boolean;
 }
 
+const DEFAULT_FORM: ConfigFormValues = {
+  name: '',
+  period_duration_minutes: 50,
+  lunch_start_time: '12:40',
+  lunch_end_time: '13:40',
+  practical_consecutive_periods: 2,
+  max_daily_periods_per_section: 7,
+  max_daily_periods_per_faculty: 5,
+  is_default: true,
+};
+
 export function ConfigurationPage() {
   const [configs, setConfigs] = useState<TimetableConfiguration[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<TimetableConfiguration | null>(null);
+  const [workingDays, setWorkingDays] = useState<number[]>([0, 1, 2, 3, 4]);
 
   const { register, handleSubmit, reset } = useForm<ConfigFormValues>({
-    defaultValues: {
-      name: '',
-      period_duration_minutes: 50,
-      lunch_start_time: '12:40',
-      lunch_end_time: '13:40',
-      practical_consecutive_periods: 2,
-      max_daily_periods_per_section: 7,
-      max_daily_periods_per_faculty: 5,
-      is_default: true,
-    },
+    defaultValues: DEFAULT_FORM,
   });
 
   const loadConfigs = useCallback(async () => {
@@ -60,19 +75,57 @@ export function ConfigurationPage() {
     void loadConfigs();
   }, [loadConfigs]);
 
+  const openCreate = () => {
+    setEditing(null);
+    setWorkingDays([0, 1, 2, 3, 4]);
+    reset(DEFAULT_FORM);
+    setModalOpen(true);
+  };
+
+  const openEdit = (cfg: TimetableConfiguration) => {
+    setEditing(cfg);
+    setWorkingDays(cfg.working_days.length > 0 ? cfg.working_days : [0, 1, 2, 3, 4]);
+    reset({
+      name: cfg.name,
+      period_duration_minutes: cfg.period_duration_minutes,
+      lunch_start_time: cfg.lunch_start_time.slice(0, 5),
+      lunch_end_time: cfg.lunch_end_time.slice(0, 5),
+      practical_consecutive_periods: cfg.practical_consecutive_periods,
+      max_daily_periods_per_section: cfg.max_daily_periods_per_section,
+      max_daily_periods_per_faculty: cfg.max_daily_periods_per_faculty,
+      is_default: cfg.is_default,
+    });
+    setModalOpen(true);
+  };
+
+  const toggleDay = (day: number) => {
+    setWorkingDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b),
+    );
+  };
+
   const onSubmit = async (values: ConfigFormValues) => {
+    if (workingDays.length === 0) {
+      setError('Select at least one working day.');
+      return;
+    }
     setError(null);
     try {
-      await createConfiguration({
+      const payload = {
         ...values,
-        working_days: [0, 1, 2, 3, 4],
+        working_days: workingDays,
         period_duration_minutes: Number(values.period_duration_minutes),
         practical_consecutive_periods: Number(values.practical_consecutive_periods),
         max_daily_periods_per_section: Number(values.max_daily_periods_per_section),
         max_daily_periods_per_faculty: Number(values.max_daily_periods_per_faculty),
-      });
+      };
+      if (editing) {
+        await updateConfiguration(editing.id, payload);
+      } else {
+        await createConfiguration(payload);
+      }
       setModalOpen(false);
-      reset();
+      reset(DEFAULT_FORM);
       await loadConfigs();
     } catch (err) {
       setError(extractApiError(err).message);
@@ -85,12 +138,12 @@ export function ConfigurationPage() {
         <div>
           <h2 className="text-xl font-semibold text-slate-900">Timetable Configuration</h2>
           <p className="text-sm text-slate-500">
-            Database-backed scheduling rules (period duration, lunch break, practical blocks, and daily limits).
+            Database-backed scheduling rules (working days, period duration, lunch break, practical blocks, and daily limits).
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setModalOpen(true)}
+          onClick={openCreate}
           className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
         >
           <Plus className="h-4 w-4" />
@@ -105,7 +158,7 @@ export function ConfigurationPage() {
       ) : configs.length === 0 ? (
         <EmptyState
           title="No timetable configurations found"
-          description="Create a configuration profile defining period length and lunch break rules."
+          description="Create a configuration profile defining working days, period length, and lunch break rules."
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -113,13 +166,28 @@ export function ConfigurationPage() {
             <div key={cfg.id} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-semibold text-slate-900">{cfg.name}</h3>
-                {cfg.is_default && (
-                  <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
-                    Default
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {cfg.is_default && (
+                    <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
+                      Default
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openEdit(cfg)}
+                    className="text-xs font-medium text-slate-600 hover:text-indigo-600"
+                  >
+                    Edit
+                  </button>
+                </div>
               </div>
               <dl className="mt-4 grid grid-cols-2 gap-y-2 text-xs">
+                <dt className="text-slate-500">Working Days</dt>
+                <dd className="font-medium text-slate-900">
+                  {cfg.working_days
+                    .map((d) => WEEKDAYS.find((w) => w.value === d)?.label ?? String(d))
+                    .join(', ')}
+                </dd>
                 <dt className="text-slate-500">Period Duration</dt>
                 <dd className="font-medium text-slate-900">{cfg.period_duration_minutes} mins</dd>
                 <dt className="text-slate-500">Lunch Break</dt>
@@ -148,11 +216,36 @@ export function ConfigurationPage() {
         </div>
       )}
 
-      <Modal open={modalOpen} title="Create Timetable Configuration" onClose={() => setModalOpen(false)}>
+      <Modal
+        open={modalOpen}
+        title={editing ? `Edit ${editing.name}` : 'Create Timetable Configuration'}
+        onClose={() => setModalOpen(false)}
+      >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-700">Configuration Name</label>
             <input {...register('name', { required: true })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700">Working Days</label>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              {WEEKDAYS.map((day) => {
+                const active = workingDays.includes(day.value);
+                return (
+                  <button
+                    key={day.value}
+                    type="button"
+                    onClick={() => toggleDay(day.value)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${active
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                  >
+                    {day.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -189,7 +282,7 @@ export function ConfigurationPage() {
               Cancel
             </button>
             <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
-              Create
+              {editing ? 'Save Changes' : 'Create'}
             </button>
           </div>
         </form>
@@ -197,4 +290,3 @@ export function ConfigurationPage() {
     </div>
   );
 }
-
