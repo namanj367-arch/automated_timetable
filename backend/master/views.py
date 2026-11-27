@@ -1,0 +1,358 @@
+"""DRF views for master data queries, dependent filter options, and internal configuration."""
+
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from scheduler.services import (
+    generate_time_slots_for_configuration,
+    initialize_subject_requirements,
+)
+from .permissions import IsManagerOrReadOnly
+
+from .models import (
+    AcademicSession,
+    ApiSyncLog,
+    Branch,
+    Classroom,
+    CurriculumScheme,
+    ExternalProgrammeMapping,
+    Faculty,
+    FacultyAvailability,
+    FacultyMapping,
+    Programme,
+    RoomAvailability,
+    School,
+    Section,
+    Subject,
+    SubjectRequirement,
+    TimeSlot,
+    Timetable,
+    TimetableConfiguration,
+)
+from .serializers import (
+    AcademicSessionSerializer,
+    ApiSyncLogSerializer,
+    BranchSerializer,
+    ClassroomSerializer,
+    CurriculumSchemeDetailSerializer,
+    CurriculumSchemeSerializer,
+    ExternalProgrammeMappingSerializer,
+    FacultyAvailabilitySerializer,
+    FacultyDetailSerializer,
+    FacultyMappingDetailSerializer,
+    FacultyMappingSerializer,
+    FacultySerializer,
+    ProgrammeSerializer,
+    RoomAvailabilitySerializer,
+    SchoolDetailSerializer,
+    SchoolSerializer,
+    SectionDetailSerializer,
+    SectionSerializer,
+    SubjectDetailSerializer,
+    SubjectRequirementSerializer,
+    SubjectSerializer,
+    TimeSlotSerializer,
+    TimetableConfigurationSerializer,
+)
+
+
+class DetailSerializerMixin:
+    """Use a lightweight serializer for list and a full serializer for retrieve."""
+
+    detail_serializer_class = None
+
+    def get_serializer_class(self):
+        if self.action == "retrieve" and self.detail_serializer_class is not None:
+            return self.detail_serializer_class
+        return super().get_serializer_class()
+
+
+class SchoolViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = School.objects.all()
+    serializer_class = SchoolSerializer
+    detail_serializer_class = SchoolDetailSerializer
+    filterset_fields = ["source"]
+    search_fields = ["name", "short_form"]
+    ordering_fields = ["name", "external_id"]
+
+
+class ProgrammeViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Programme.objects.select_related("school").all()
+    serializer_class = ProgrammeSerializer
+    filterset_fields = ["school", "is_legacy", "is_active"]
+    search_fields = ["name", "short_form", "school__name"]
+    ordering_fields = ["name", "created_at"]
+
+
+class ExternalProgrammeMappingViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = ExternalProgrammeMapping.objects.select_related("programme").all()
+    serializer_class = ExternalProgrammeMappingSerializer
+    filterset_fields = ["source", "is_verified", "programme"]
+    search_fields = ["external_name", "school_name", "branch_name"]
+
+
+class BranchViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Branch.objects.select_related("programme").all()
+    serializer_class = BranchSerializer
+    filterset_fields = ["source", "programme"]
+    search_fields = ["name", "short_form"]
+
+
+class AcademicSessionViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AcademicSession.objects.all()
+    serializer_class = AcademicSessionSerializer
+    filterset_fields = ["is_active"]
+    search_fields = ["name"]
+    ordering_fields = ["name"]
+
+
+class FacultyViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = Faculty.objects.select_related("school").all()
+    serializer_class = FacultySerializer
+    detail_serializer_class = FacultyDetailSerializer
+    filterset_fields = ["school", "kind"]
+    search_fields = ["name", "registration_no", "external_school_name"]
+    ordering_fields = ["name", "external_id"]
+
+
+class SectionViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = Section.objects.select_related(
+        "academic_session",
+        "school",
+        "programme",
+        "branch",
+    ).all()
+    serializer_class = SectionSerializer
+    detail_serializer_class = SectionDetailSerializer
+    filterset_fields = [
+        "academic_session",
+        "school",
+        "programme",
+        "branch",
+        "semester",
+        "batch",
+    ]
+    search_fields = ["section_name", "semester", "batch", "programme__name"]
+    ordering_fields = ["section_name", "semester", "student_count"]
+
+
+class SubjectViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = Subject.objects.all()
+    serializer_class = SubjectSerializer
+    detail_serializer_class = SubjectDetailSerializer
+    filterset_fields = ["source", "subject_type"]
+    search_fields = ["subject_code", "subject_name", "subject_type"]
+    ordering_fields = ["subject_code", "subject_name"]
+
+
+class CurriculumSchemeViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = CurriculumScheme.objects.select_related(
+        "subject",
+        "external_programme_mapping",
+    ).all()
+    serializer_class = CurriculumSchemeSerializer
+    detail_serializer_class = CurriculumSchemeDetailSerializer
+    filterset_fields = ["semester", "academic_year", "curriculum_type", "subject"]
+    search_fields = ["subject__subject_code", "subject__subject_name", "branch_name"]
+
+
+class FacultyMappingViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = FacultyMapping.objects.select_related(
+        "academic_session",
+        "faculty",
+        "subject",
+        "section",
+    ).all()
+    serializer_class = FacultyMappingSerializer
+    detail_serializer_class = FacultyMappingDetailSerializer
+    filterset_fields = [
+        "academic_session",
+        "faculty",
+        "subject",
+        "section",
+        "section__programme",
+        "section__semester",
+        "relationship_status",
+    ]
+    search_fields = [
+        "faculty__name",
+        "subject__subject_code",
+        "subject__subject_name",
+        "section__section_name",
+    ]
+
+
+class ClassroomViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = Classroom.objects.all()
+    serializer_class = ClassroomSerializer
+    filterset_fields = ["room_type", "is_active", "building"]
+    search_fields = ["name", "building"]
+    ordering_fields = ["name", "capacity"]
+
+
+class TimetableConfigurationViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = TimetableConfiguration.objects.all()
+    serializer_class = TimetableConfigurationSerializer
+    filterset_fields = ["is_default"]
+    search_fields = ["name"]
+
+    @action(detail=True, methods=["post"], url_path="generate-slots")
+    def generate_slots(self, request, pk=None):
+        config = self.get_object()
+        day_start = request.data.get("day_start", "09:20")
+        day_end = request.data.get("day_end", "17:00")
+        overwrite = bool(request.data.get("overwrite", False))
+        try:
+            slots = generate_time_slots_for_configuration(
+                config=config,
+                day_start=day_start,
+                day_end=day_end,
+                overwrite=overwrite,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                "configuration_id": config.id,
+                "count": len(slots),
+                "slots": TimeSlotSerializer(slots, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class TimeSlotViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = TimeSlot.objects.select_related("configuration").all()
+    serializer_class = TimeSlotSerializer
+    filterset_fields = ["configuration", "day_of_week", "is_lunch_break", "is_active"]
+    ordering_fields = ["day_of_week", "slot_number"]
+
+
+class FacultyAvailabilityViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = FacultyAvailability.objects.select_related(
+        "faculty",
+        "academic_session",
+        "time_slot",
+    ).all()
+    serializer_class = FacultyAvailabilitySerializer
+    filterset_fields = ["faculty", "academic_session", "day_of_week", "is_available"]
+
+
+class RoomAvailabilityViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = RoomAvailability.objects.select_related(
+        "classroom",
+        "academic_session",
+        "time_slot",
+    ).all()
+    serializer_class = RoomAvailabilitySerializer
+    filterset_fields = ["classroom", "academic_session", "day_of_week", "is_available"]
+
+
+class SubjectRequirementViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = SubjectRequirement.objects.select_related(
+        "subject",
+        "academic_session",
+        "programme",
+    ).all()
+    serializer_class = SubjectRequirementSerializer
+    filterset_fields = ["subject", "academic_session", "programme", "semester", "requires_lab"]
+    search_fields = ["subject__subject_code", "subject__subject_name"]
+
+    @action(detail=False, methods=["post"], url_path="initialize")
+    def initialize(self, request):
+        session_id = request.data.get("academic_session")
+        programme_id = request.data.get("programme")
+        semester = request.data.get("semester")
+        if not session_id or not programme_id or not semester:
+            return Response(
+                {"detail": "academic_session, programme, and semester are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reqs = initialize_subject_requirements(
+            academic_session_id=int(session_id),
+            programme_id=int(programme_id),
+            semester=str(semester),
+        )
+        return Response(
+            {
+                "count": len(reqs),
+                "requirements": SubjectRequirementSerializer(reqs, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class DashboardStatsAPIView(APIView):
+    """Return live database counts and recent sync activity for the dashboard."""
+
+    def get(self, _request):
+        recent_syncs = ApiSyncLogSerializer(ApiSyncLog.objects.all()[:5], many=True).data
+        return Response(
+            {
+                "counts": {
+                    "schools": School.objects.count(),
+                    "programmes": Programme.objects.count(),
+                    "branches": Branch.objects.count(),
+                    "academic_sessions": AcademicSession.objects.count(),
+                    "faculty": Faculty.objects.count(),
+                    "sections": Section.objects.count(),
+                    "subjects": Subject.objects.count(),
+                    "curriculum_schemes": CurriculumScheme.objects.count(),
+                    "faculty_mappings": FacultyMapping.objects.count(),
+                    "classrooms": Classroom.objects.filter(is_active=True).count(),
+                    "timetables": Timetable.objects.count(),
+                    "published_timetables": Timetable.objects.filter(
+                        status=Timetable.STATUS_PUBLISHED
+                    ).count(),
+                },
+                "recent_syncs": recent_syncs,
+            }
+        )
+
+
+class DynamicFilterOptionsAPIView(APIView):
+    """Return dependent dropdown options derived exclusively from database Section records."""
+
+    def get(self, request):
+        session_id = request.query_params.get("academic_session")
+        school_id = request.query_params.get("school")
+        programme_id = request.query_params.get("programme")
+
+        qs = Section.objects.all()
+        if session_id:
+            qs = qs.filter(academic_session_id=session_id)
+        if school_id:
+            qs = qs.filter(school_id=school_id)
+
+        school_ids = qs.exclude(school_id__isnull=True).values_list("school_id", flat=True).distinct()
+        schools = SchoolSerializer(School.objects.filter(id__in=school_ids), many=True).data
+
+        programme_ids = (
+            qs.exclude(programme_id__isnull=True).values_list("programme_id", flat=True).distinct()
+        )
+        programmes = ProgrammeSerializer(
+            Programme.objects.select_related("school").filter(id__in=programme_ids),
+            many=True,
+        ).data
+
+        sem_qs = qs.filter(programme_id=programme_id) if programme_id else qs
+        semesters = sorted(
+            set(sem_qs.exclude(semester="").values_list("semester", flat=True).distinct())
+        )
+
+        return Response(
+            {
+                "schools": schools,
+                "programmes": programmes,
+                "semesters": semesters,
+            }
+        )
