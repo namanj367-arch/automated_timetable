@@ -19,6 +19,7 @@ from master.permissions import (
     IsReviewerOrAdmin,
     IsTimetableManagerOrAdmin,
 )
+from master.views import LargeResultsSetPagination
 from scheduler.services import generate_timetable_for_scope
 from scheduler.validators import validate_timetable
 from timetable.serializers import (
@@ -229,6 +230,7 @@ class TimetableEntryViewSet(viewsets.ModelViewSet):
     """Query and manage individual scheduled TimetableEntry records."""
 
     permission_classes = [IsManagerOrReadOnly]
+    pagination_class = LargeResultsSetPagination
 
     queryset = TimetableEntry.objects.select_related(
         "timetable",
