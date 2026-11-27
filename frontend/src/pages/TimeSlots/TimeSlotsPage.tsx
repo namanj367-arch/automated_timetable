@@ -55,10 +55,12 @@ export function TimeSlotsPage() {
   const [filterOpts, setFilterOpts] = useState<DynamicFilterOptions>({
     schools: [],
     programmes: [],
+    branches: [],
     semesters: [],
   });
   const [reqSessionId, setReqSessionId] = useState('');
   const [reqProgrammeId, setReqProgrammeId] = useState('');
+  const [reqBranchId, setReqBranchId] = useState('');
   const [reqSemester, setReqSemester] = useState('');
   const [requirements, setRequirements] = useState<SubjectRequirement[]>([]);
 
@@ -124,23 +126,25 @@ export function TimeSlotsPage() {
     fetchFilterOptions({
       academic_session: reqSessionId || undefined,
       programme: reqProgrammeId || undefined,
+      branch: reqBranchId || undefined,
     })
       .then(setFilterOpts)
       .catch(() => {});
-  }, [reqSessionId, reqProgrammeId]);
+  }, [reqSessionId, reqProgrammeId, reqBranchId]);
 
   const loadRequirements = useCallback(async () => {
     try {
       const res = await fetchSubjectRequirements({
         academic_session: reqSessionId || undefined,
         programme: reqProgrammeId || undefined,
+        branch: reqBranchId || undefined,
         semester: reqSemester || undefined,
       });
       setRequirements(res.results);
     } catch (err) {
       setError(extractApiError(err).message);
     }
-  }, [reqSessionId, reqProgrammeId, reqSemester]);
+  }, [reqSessionId, reqProgrammeId, reqBranchId, reqSemester]);
 
   const loadAvailabilities = useCallback(async () => {
     try {
@@ -212,6 +216,7 @@ export function TimeSlotsPage() {
         academic_session: Number(reqSessionId),
         programme: Number(reqProgrammeId),
         semester: reqSemester,
+        branch: reqBranchId ? Number(reqBranchId) : undefined,
       });
       setMessage(`Initialized ${res.count} subject requirement records from Faculty Mappings.`);
       await loadRequirements();
@@ -464,6 +469,7 @@ export function TimeSlotsPage() {
               onChange={(e) => {
                 setReqSessionId(e.target.value);
                 setReqProgrammeId('');
+                setReqBranchId('');
                 setReqSemester('');
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -479,6 +485,7 @@ export function TimeSlotsPage() {
               value={reqProgrammeId}
               onChange={(e) => {
                 setReqProgrammeId(e.target.value);
+                setReqBranchId('');
                 setReqSemester('');
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -487,6 +494,21 @@ export function TimeSlotsPage() {
               {filterOpts.programmes.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={reqBranchId}
+              onChange={(e) => {
+                setReqBranchId(e.target.value);
+                setReqSemester('');
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">All Branches...</option>
+              {(filterOpts.branches || []).map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
                 </option>
               ))}
             </select>

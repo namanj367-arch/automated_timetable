@@ -123,6 +123,7 @@ def initialize_subject_requirements(
     academic_session_id: int,
     programme_id: int,
     semester: str,
+    branch_id: int | None = None,
 ) -> list[SubjectRequirement]:
     """Create missing SubjectRequirement records from actual FacultyMapping subjects in scope."""
     mappings = (
@@ -133,6 +134,8 @@ def initialize_subject_requirements(
             section__semester=semester,
         )
     )
+    if branch_id is not None:
+        mappings = mappings.filter(section__branch_id=branch_id)
 
     seen_subjects = {}
     for m in mappings:

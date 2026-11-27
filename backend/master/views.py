@@ -267,11 +267,30 @@ class SubjectRequirementViewSet(viewsets.ModelViewSet):
     filterset_fields = ["subject", "academic_session", "programme", "semester", "requires_lab"]
     search_fields = ["subject__subject_code", "subject__subject_name"]
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        branch_id = self.request.query_params.get("branch")
+        if branch_id:
+            mapping_qs = FacultyMapping.objects.filter(section__branch_id=branch_id)
+            session_id = self.request.query_params.get("academic_session")
+            programme_id = self.request.query_params.get("programme")
+            semester = self.request.query_params.get("semester")
+            if session_id:
+                mapping_qs = mapping_qs.filter(academic_session_id=session_id)
+            if programme_id:
+                mapping_qs = mapping_qs.filter(section__programme_id=programme_id)
+            if semester:
+                mapping_qs = mapping_qs.filter(section__semester=semester)
+            subject_ids = mapping_qs.values_list("subject_id", flat=True).distinct()
+            qs = qs.filter(subject_id__in=subject_ids)
+        return qs
+
     @action(detail=False, methods=["post"], url_path="initialize")
     def initialize(self, request):
         session_id = request.data.get("academic_session")
         programme_id = request.data.get("programme")
         semester = request.data.get("semester")
+        branch_id = request.data.get("branch")
         if not session_id or not programme_id or not semester:
             return Response(
                 {"detail": "academic_session, programme, and semester are required."},
@@ -281,6 +300,7 @@ class SubjectRequirementViewSet(viewsets.ModelViewSet):
             academic_session_id=int(session_id),
             programme_id=int(programme_id),
             semester=str(semester),
+            branch_id=int(branch_id) if branch_id else None,
         )
         return Response(
             {
@@ -326,6 +346,7 @@ class DynamicFilterOptionsAPIView(APIView):
         session_id = request.query_params.get("academic_session")
         school_id = request.query_params.get("school")
         programme_id = request.query_params.get("programme")
+        branch_id = request.query_params.get("branch")
 
         qs = Section.objects.all()
         if session_id:
@@ -344,7 +365,16 @@ class DynamicFilterOptionsAPIView(APIView):
             many=True,
         ).data
 
-        sem_qs = qs.filter(programme_id=programme_id) if programme_id else qs
+        branch_qs = qs.filter(programme_id=programme_id) if programme_id else qs
+        branch_ids = (
+            branch_qs.exclude(branch_id__isnull=True).values_list("branch_id", flat=True).distinct()
+        )
+        branches = BranchSerializer(
+            Branch.objects.select_related("programme").filter(id__in=branch_ids),
+            many=True,
+        ).data
+
+        sem_qs = branch_qs.filter(branch_id=branch_id) if branch_id else branch_qs
         semesters = sorted(
             set(sem_qs.exclude(semester="").values_list("semester", flat=True).distinct())
         )
@@ -353,6 +383,7 @@ class DynamicFilterOptionsAPIView(APIView):
             {
                 "schools": schools,
                 "programmes": programmes,
+                "branches": branches,
                 "semesters": semesters,
             }
         )

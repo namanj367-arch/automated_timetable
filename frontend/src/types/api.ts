@@ -343,6 +343,7 @@ export interface DashboardStats {
 export interface DynamicFilterOptions {
   schools: School[];
   programmes: Programme[];
+  branches?: Branch[];
   semesters: string[];
 }
 

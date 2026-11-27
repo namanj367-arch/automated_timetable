@@ -218,6 +218,7 @@ export async function initializeSubjectRequirements(payload: {
   academic_session: number;
   programme: number;
   semester: string;
+  branch?: number;
 }): Promise<{ count: number; requirements: SubjectRequirement[] }> {
   const { data } = await apiClient.post('/master/subject-requirements/initialize/', payload);
   return data;
