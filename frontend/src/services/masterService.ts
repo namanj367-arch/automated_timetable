@@ -148,6 +148,23 @@ export async function deleteClassroom(id: number): Promise<void> {
   await apiClient.delete(`/master/classrooms/${id}/`);
 }
 
+export async function importClassroomsExcel(file: File): Promise<{
+  created: number;
+  updated: number;
+  errors: string[];
+}> {
+  const form = new FormData();
+  form.append('file', file);
+  const { data } = await apiClient.post<{
+    created: number;
+    updated: number;
+    errors: string[];
+  }>('/master/classrooms/import-excel/', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return data;
+}
+
 export async function fetchConfigurations(
   params?: ListParams,
 ): Promise<PaginatedResponse<TimetableConfiguration>> {
