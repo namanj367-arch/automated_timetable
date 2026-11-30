@@ -48,6 +48,7 @@ def generate_time_slots_for_configuration(
     period_mins = config.period_duration_minutes
     lunch_start = config.lunch_start_time
     lunch_end = config.lunch_end_time
+    max_periods = config.max_daily_periods_per_section or 0
 
     created_or_existing: list[TimeSlot] = []
 
@@ -55,9 +56,13 @@ def generate_time_slots_for_configuration(
         day_int = int(day)
         cursor = start_t
         slot_num = 1
+        teaching_count = 0
         lunch_inserted = False
 
         while cursor < end_t:
+            if max_periods > 0 and teaching_count >= max_periods:
+                break
+
             # Insert lunch break when cursor reaches lunch window
             if not lunch_inserted and cursor >= lunch_start and cursor < lunch_end:
                 slot, _ = TimeSlot.objects.update_or_create(
@@ -114,6 +119,7 @@ def generate_time_slots_for_configuration(
             created_or_existing.append(slot)
             cursor = next_cursor
             slot_num += 1
+            teaching_count += 1
 
     return created_or_existing
 
@@ -124,8 +130,9 @@ def initialize_subject_requirements(
     programme_id: int,
     semester: str,
     branch_id: int | None = None,
+    reset_existing: bool = False,
 ) -> list[SubjectRequirement]:
-    """Create missing SubjectRequirement records from actual FacultyMapping subjects in scope."""
+    """Create missing SubjectRequirement records (or reset existing ones) from FacultyMapping subjects."""
     mappings = (
         FacultyMapping.objects.select_related("subject")
         .filter(
@@ -150,20 +157,30 @@ def initialize_subject_requirements(
         is_prac_type = "practical" in (subj.subject_type or "").lower()
         prac_sessions = 1 if (prac_credits > 0 or is_prac_type) else 0
 
-        req, _ = SubjectRequirement.objects.get_or_create(
-            subject_id=subj_id,
-            academic_session_id=academic_session_id,
-            programme_id=programme_id,
-            semester=semester,
-            defaults={
-                "theory_periods_per_week": theory_p,
-                "tutorial_periods_per_week": tut_p,
-                "practical_sessions_per_week": prac_sessions,
-                "practical_consecutive_periods": 2,
-                "requires_lab": prac_sessions > 0,
-                "is_admin_override": False,
-            },
-        )
+        defaults = {
+            "theory_periods_per_week": theory_p,
+            "tutorial_periods_per_week": tut_p,
+            "practical_sessions_per_week": prac_sessions,
+            "practical_consecutive_periods": 2,
+            "requires_lab": prac_sessions > 0,
+            "is_admin_override": False,
+        }
+        if reset_existing:
+            req, _ = SubjectRequirement.objects.update_or_create(
+                subject_id=subj_id,
+                academic_session_id=academic_session_id,
+                programme_id=programme_id,
+                semester=semester,
+                defaults=defaults,
+            )
+        else:
+            req, _ = SubjectRequirement.objects.get_or_create(
+                subject_id=subj_id,
+                academic_session_id=academic_session_id,
+                programme_id=programme_id,
+                semester=semester,
+                defaults=defaults,
+            )
         results.append(req)
 
     return results

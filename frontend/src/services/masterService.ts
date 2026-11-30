@@ -3,6 +3,8 @@ import type {
   AcademicSession,
   Branch,
   Classroom,
+  CombinedClassCandidate,
+  CombinedClassGroup,
   CurriculumScheme,
   DashboardStats,
   DynamicFilterOptions,
@@ -174,6 +176,10 @@ export async function updateConfiguration(
   return data;
 }
 
+export async function deleteConfiguration(id: number): Promise<void> {
+  await apiClient.delete(`/master/configurations/${id}/`);
+}
+
 export async function generateTimeSlots(
   configId: number,
   payload: { day_start: string; day_end: string; overwrite: boolean },
@@ -221,6 +227,16 @@ export async function initializeSubjectRequirements(payload: {
   branch?: number;
 }): Promise<{ count: number; requirements: SubjectRequirement[] }> {
   const { data } = await apiClient.post('/master/subject-requirements/initialize/', payload);
+  return data;
+}
+
+export async function resetSubjectRequirements(payload: {
+  academic_session: number;
+  programme: number;
+  semester: string;
+  branch?: number;
+}): Promise<{ count: number; requirements: SubjectRequirement[] }> {
+  const { data } = await apiClient.post('/master/subject-requirements/reset/', payload);
   return data;
 }
 
@@ -278,5 +294,42 @@ export async function createRoomAvailability(
 
 export async function deleteRoomAvailability(id: number): Promise<void> {
   await apiClient.delete(`/master/room-availabilities/${id}/`);
+}
+
+export async function fetchCombinedClasses(
+  params?: ListParams,
+): Promise<PaginatedResponse<CombinedClassGroup>> {
+  const { data } = await apiClient.get<PaginatedResponse<CombinedClassGroup>>(
+    '/master/combined-classes/',
+    { params: cleanParams(params) },
+  );
+  return data;
+}
+
+export async function createCombinedClass(payload: {
+  academic_session: number;
+  programme: number;
+  semester: string;
+  faculty: number;
+  subject: number;
+  mapping_ids: number[];
+}): Promise<CombinedClassGroup> {
+  const { data } = await apiClient.post<CombinedClassGroup>('/master/combined-classes/', payload);
+  return data;
+}
+
+export async function deleteCombinedClass(id: number): Promise<void> {
+  await apiClient.delete(`/master/combined-classes/${id}/`);
+}
+
+export async function fetchCombinedClassCandidates(params?: ListParams): Promise<{
+  count: number;
+  results: CombinedClassCandidate[];
+}> {
+  const { data } = await apiClient.get<{ count: number; results: CombinedClassCandidate[] }>(
+    '/master/combined-classes/candidates/',
+    { params: cleanParams(params) },
+  );
+  return data;
 }
 

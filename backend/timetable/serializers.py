@@ -13,6 +13,7 @@ from master.models import (
 class TimetableSerializer(serializers.ModelSerializer):
     session_name = serializers.CharField(source="academic_session.name", read_only=True)
     programme_name = serializers.CharField(source="programme.name", read_only=True)
+    school_id = serializers.IntegerField(source="programme.school_id", read_only=True, default=None)
     configuration_name = serializers.CharField(source="configuration.name", read_only=True)
     entry_count = serializers.IntegerField(source="entries.count", read_only=True)
 
@@ -24,6 +25,7 @@ class TimetableSerializer(serializers.ModelSerializer):
             "session_name",
             "programme",
             "programme_name",
+            "school_id",
             "semester",
             "configuration",
             "configuration_name",
@@ -41,6 +43,7 @@ class TimetableSerializer(serializers.ModelSerializer):
 
 class TimetableEntrySerializer(serializers.ModelSerializer):
     section_name = serializers.CharField(source="section.section_name", read_only=True)
+    branch_name = serializers.SerializerMethodField()
     subject_code = serializers.CharField(source="subject.subject_code", read_only=True)
     subject_name = serializers.CharField(source="subject.subject_name", read_only=True)
     faculty_name = serializers.CharField(source="faculty.name", read_only=True)
@@ -59,6 +62,7 @@ class TimetableEntrySerializer(serializers.ModelSerializer):
             "timetable",
             "section",
             "section_name",
+            "branch_name",
             "subject",
             "subject_code",
             "subject_name",
@@ -78,6 +82,9 @@ class TimetableEntrySerializer(serializers.ModelSerializer):
             "block_group_id",
             "sub_section_name",
         ]
+
+    def get_branch_name(self, obj) -> str:
+        return obj.section.branch.name if obj.section and obj.section.branch else ""
 
 
 class TimetableGenerationRunSerializer(serializers.ModelSerializer):

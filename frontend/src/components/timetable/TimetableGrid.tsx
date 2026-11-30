@@ -5,19 +5,38 @@ interface TimetableGridProps {
   slots: TimeSlot[];
   entries: TimetableEntry[];
   dayFilter?: number | null;
+  showSectionLabel?: boolean;
 }
 
-const DAY_NAMES: Record<number, string> = {
-  0: 'Monday',
-  1: 'Tuesday',
-  2: 'Wednesday',
-  3: 'Thursday',
-  4: 'Friday',
-  5: 'Saturday',
-  6: 'Sunday',
+const DAY_SHORT: Record<number, string> = {
+  0: 'Mo',
+  1: 'Tu',
+  2: 'We',
+  3: 'Th',
+  4: 'Fr',
+  5: 'Sa',
+  6: 'Su',
 };
 
-export function TimetableGrid({ slots, entries, dayFilter = null }: TimetableGridProps) {
+function canMergeEntries(a: TimetableEntry, b: TimetableEntry): boolean {
+  if (!a.is_practical_block || !b.is_practical_block) return false;
+  if (a.block_group_id && b.block_group_id) {
+    return a.block_group_id === b.block_group_id;
+  }
+  return (
+    a.subject_code === b.subject_code &&
+    a.faculty === b.faculty &&
+    a.classroom === b.classroom &&
+    a.section === b.section
+  );
+}
+
+export function TimetableGrid({
+  slots,
+  entries,
+  dayFilter = null,
+  showSectionLabel = false,
+}: TimetableGridProps) {
   if (entries.length === 0 && slots.length === 0) {
     return (
       <EmptyState
@@ -28,7 +47,10 @@ export function TimetableGrid({ slots, entries, dayFilter = null }: TimetableGri
   }
 
   // Derive unique slot columns sorted by slot_number
-  const slotMap = new Map<number, { slot_number: number; start_time: string; end_time: string; is_lunch_break: boolean }>();
+  const slotMap = new Map<
+    number,
+    { slot_number: number; start_time: string; end_time: string; is_lunch_break: boolean }
+  >();
   for (const s of slots) {
     if (!slotMap.has(s.slot_number)) {
       slotMap.set(s.slot_number, {
@@ -52,6 +74,16 @@ export function TimetableGrid({ slots, entries, dayFilter = null }: TimetableGri
 
   const columns = Array.from(slotMap.values()).sort((a, b) => a.slot_number - b.slot_number);
 
+  // Number teaching periods sequentially (1, 2, 3, 4, LUNCH, 5, 6) like aSc Timetables
+  let teachingNum = 0;
+  const colHeaders = columns.map((col) => {
+    if (col.is_lunch_break) {
+      return { ...col, label: 'LUNCH' };
+    }
+    teachingNum += 1;
+    return { ...col, label: String(teachingNum) };
+  });
+
   const daySet = new Set<number>();
   for (const s of slots) daySet.add(s.day_of_week);
   for (const e of entries) daySet.add(e.day_of_week);
@@ -61,96 +93,128 @@ export function TimetableGrid({ slots, entries, dayFilter = null }: TimetableGri
     .filter((d) => dayFilter === null || d === dayFilter);
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-      <table className="min-w-full border-collapse text-left text-xs">
+    <div className="overflow-x-auto rounded-lg border-2 border-slate-800 bg-white shadow-sm">
+      <table className="min-w-full border-collapse text-slate-900">
         <thead>
-          <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-            <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 font-semibold uppercase">Day</th>
-            {columns.map((col) => (
+          <tr className="border-b-2 border-slate-800 bg-slate-50">
+            <th className="w-20 border-r-2 border-slate-800 px-3 py-2 text-center text-xs font-bold uppercase text-slate-700">
+              Day
+            </th>
+            {colHeaders.map((col) => (
               <th
                 key={col.slot_number}
-                className={`min-w-[155px] border-l border-slate-200 px-3 py-2.5 font-semibold ${
-                  col.is_lunch_break ? 'bg-amber-50 text-amber-800' : ''
+                className={`min-w-[140px] border-r border-slate-400 last:border-r-0 px-2 py-2 text-center ${
+                  col.is_lunch_break ? 'min-w-[100px] bg-amber-50/60' : ''
                 }`}
               >
-                <div>{col.is_lunch_break ? 'Lunch Break' : `Period ${col.slot_number}`}</div>
-                <div className="font-mono text-[11px] font-normal text-slate-500">
-                  {col.start_time} – {col.end_time}
+                <div className="text-base font-bold leading-tight text-slate-900">{col.label}</div>
+                <div className="mt-0.5 text-[11px] font-medium text-slate-600">
+                  {col.start_time} - {col.end_time}
                 </div>
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-200">
-          {days.map((day) => (
-            <tr key={day}>
-              <td className="sticky left-0 z-10 bg-white px-4 py-3 font-semibold text-slate-900">
-                {DAY_NAMES[day] || `Day ${day}`}
-              </td>
-              {columns.map((col) => {
-                if (col.is_lunch_break) {
-                  return (
+        <tbody>
+          {days.map((day, dayIdx) => {
+            const cells: React.ReactNode[] = [];
+            let i = 0;
+            while (i < colHeaders.length) {
+              const col = colHeaders[i];
+              if (col.is_lunch_break) {
+                // Merge LUNCH vertically across all days for a clean aSc look
+                if (dayIdx === 0) {
+                  cells.push(
                     <td
-                      key={col.slot_number}
-                      className="border-l border-slate-200 bg-amber-50/40 px-3 py-3 text-center text-[11px] font-medium text-amber-700"
+                      key={`lunch-${day}-${col.slot_number}`}
+                      rowSpan={days.length}
+                      className="border-r border-slate-400 last:border-r-0 bg-amber-50/30 px-2 py-3 text-center align-middle text-xs font-semibold tracking-widest text-amber-800"
                     >
                       LUNCH
-                    </td>
+                    </td>,
                   );
                 }
+                i += 1;
+                continue;
+              }
 
-                const cellEntries = entries.filter(
-                  (e) => e.day_of_week === day && e.slot_number === col.slot_number,
-                );
+              const cellEntries = entries.filter(
+                (e) => e.day_of_week === day && e.slot_number === col.slot_number,
+              );
 
-                return (
-                  <td key={col.slot_number} className="border-l border-slate-200 p-2 align-top">
-                    {cellEntries.length === 0 ? (
-                      <span className="text-[11px] text-slate-300">—</span>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {cellEntries.map((entry) => (
-                          <div
-                            key={entry.id}
-                            className={`rounded-lg border p-2 ${
-                              entry.session_type === 'practical'
-                                ? 'border-purple-200 bg-purple-50/70'
-                                : entry.session_type === 'tutorial'
-                                ? 'border-sky-200 bg-sky-50/70'
-                                : 'border-indigo-200 bg-indigo-50/60'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono font-semibold text-slate-900">
-                                {entry.subject_code}
+              // Check horizontal merge for consecutive practical block in single-entry cells
+              let span = 1;
+              if (cellEntries.length === 1 && cellEntries[0].is_practical_block) {
+                while (i + span < colHeaders.length) {
+                  const nextCol = colHeaders[i + span];
+                  if (nextCol.is_lunch_break) break;
+                  const nextEntries = entries.filter(
+                    (e) => e.day_of_week === day && e.slot_number === nextCol.slot_number,
+                  );
+                  if (nextEntries.length === 1 && canMergeEntries(cellEntries[0], nextEntries[0])) {
+                    span += 1;
+                  } else {
+                    break;
+                  }
+                }
+              }
+
+              cells.push(
+                <td
+                  key={`${day}-${col.slot_number}`}
+                  colSpan={span}
+                  className="h-24 border-r border-slate-400 last:border-r-0 p-2 align-middle"
+                >
+                  {cellEntries.length === 0 ? (
+                    <div className="text-center text-xs text-slate-300">—</div>
+                  ) : (
+                    <div className={cellEntries.length > 1 ? 'space-y-2' : 'h-full'}>
+                      {cellEntries.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className={`flex h-full min-h-[76px] flex-col justify-between ${
+                            cellEntries.length > 1
+                              ? 'rounded border border-slate-200 bg-slate-50/70 p-1.5'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-700">
+                            <span>{entry.classroom_name}</span>
+                            {showSectionLabel && (
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                {entry.section_name}
+                                {entry.sub_section_name ? ` (${entry.sub_section_name})` : ''}
                               </span>
-                              <span className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium uppercase text-slate-700">
-                                {entry.session_type}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-700">
-                              {entry.subject_name}
-                            </p>
-                            <p className="mt-1 text-[11px] font-medium text-slate-800">
-                              {entry.faculty_name}
-                            </p>
-                            <p className="text-[10px] text-slate-500">
-                              {entry.section_name}
-                              {entry.sub_section_name ? ` (${entry.sub_section_name})` : ''} ·{' '}
-                              {entry.classroom_name}
-                            </p>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
+                          <div className="my-1 text-center">
+                            <span className="text-xs font-bold leading-snug text-slate-900">
+                              {entry.subject_name} ({entry.subject_code})
+                            </span>
+                          </div>
+                          <div className="text-right text-[11px] font-medium text-slate-700">
+                            {entry.faculty_name}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </td>,
+              );
+              i += span;
+            }
+
+            return (
+              <tr key={day} className="border-b border-slate-400 last:border-b-0">
+                <td className="border-r-2 border-slate-800 bg-slate-50/60 px-3 py-4 text-center text-xl font-bold text-slate-900">
+                  {DAY_SHORT[day] ?? `D${day}`}
+                </td>
+                {cells}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
 }
-

@@ -1,6 +1,35 @@
 """Scheduling constraints for the automated timetable generation engine."""
 
-from master.models import Classroom, TimeSlot, TimetableConfiguration
+from master.models import Classroom, TimeSlot, Timetable, TimetableConfiguration
+
+
+def get_active_cross_timetable_ids(
+    academic_session,
+    exclude_programme_id: int,
+    exclude_semester: str,
+) -> list[int]:
+    """Return only the latest active Timetable ID per (programme, semester), excluding current scope."""
+    qs = (
+        Timetable.objects.filter(
+            academic_session=academic_session,
+            status__in=[
+                Timetable.STATUS_PUBLISHED,
+                Timetable.STATUS_REVIEWED,
+                Timetable.STATUS_GENERATED,
+            ],
+        )
+        .exclude(programme_id=exclude_programme_id, semester=exclude_semester)
+        .order_by("programme_id", "semester", "-version")
+    )
+    latest: dict[tuple[int, str], Timetable] = {}
+    for tt in qs:
+        key = (tt.programme_id, tt.semester)
+        existing = latest.get(key)
+        if existing is None:
+            latest[key] = tt
+        elif tt.status == Timetable.STATUS_PUBLISHED and existing.status != Timetable.STATUS_PUBLISHED:
+            latest[key] = tt
+    return [tt.id for tt in latest.values()]
 
 
 def is_room_suitable(

@@ -4,7 +4,7 @@ from collections import defaultdict
 from typing import Any
 
 from master.models import Classroom, Timetable, TimetableEntry
-from scheduler.constraints import slot_overlaps_lunch
+from scheduler.constraints import get_active_cross_timetable_ids, slot_overlaps_lunch
 
 
 def detect_clashes(timetable: Timetable) -> dict[str, Any]:
@@ -19,7 +19,12 @@ def detect_clashes(timetable: Timetable) -> dict[str, Any]:
         ).filter(timetable=timetable)
     )
 
-    # Other active/published timetables in the same academic session for university-wide checks
+    # Other latest active/published timetables in the same academic session for university-wide checks
+    other_tt_ids = get_active_cross_timetable_ids(
+        timetable.academic_session,
+        exclude_programme_id=timetable.programme_id,
+        exclude_semester=timetable.semester,
+    )
     other_entries = list(
         TimetableEntry.objects.select_related(
             "timetable",
@@ -28,16 +33,7 @@ def detect_clashes(timetable: Timetable) -> dict[str, Any]:
             "faculty",
             "classroom",
             "time_slot",
-        )
-        .filter(
-            timetable__academic_session=timetable.academic_session,
-            timetable__status__in=[
-                Timetable.STATUS_PUBLISHED,
-                Timetable.STATUS_REVIEWED,
-                Timetable.STATUS_GENERATED,
-            ],
-        )
-        .exclude(timetable=timetable)
+        ).filter(timetable_id__in=other_tt_ids)
     )
 
     faculty_clashes: list[dict[str, Any]] = []
@@ -106,9 +102,12 @@ def detect_clashes(timetable: Timetable) -> dict[str, Any]:
                 }
             )
 
-    # Check intra-timetable duplicates
+    # Check intra-timetable duplicates (ignoring intentional combined-class groups)
     for key, group in fac_map.items():
         if len(group) > 1:
+            cg_ids = {g.combined_group_id for g in group}
+            if len(cg_ids) == 1 and next(iter(cg_ids)) is not None:
+                continue
             faculty_clashes.append(
                 {
                     "faculty": group[0].faculty.name,
@@ -120,6 +119,9 @@ def detect_clashes(timetable: Timetable) -> dict[str, Any]:
 
     for key, group in room_map.items():
         if len(group) > 1:
+            cg_ids = {g.combined_group_id for g in group}
+            if len(cg_ids) == 1 and next(iter(cg_ids)) is not None:
+                continue
             room_clashes.append(
                 {
                     "classroom": group[0].classroom.name,

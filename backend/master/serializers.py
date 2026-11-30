@@ -7,6 +7,7 @@ from .models import (
     ApiSyncLog,
     Branch,
     Classroom,
+    CombinedClassGroup,
     CurriculumScheme,
     ExternalProgrammeMapping,
     Faculty,
@@ -274,7 +275,9 @@ class ClassroomSerializer(serializers.ModelSerializer):
             "room_type",
             "room_type_display",
             "capacity",
+            "computer_count",
             "equipment",
+            "has_ac",
             "is_active",
             "created_at",
             "updated_at",
@@ -398,6 +401,60 @@ class SubjectRequirementSerializer(serializers.ModelSerializer):
             "is_admin_override",
             "updated_at",
         ]
+
+
+class CombinedClassGroupSerializer(serializers.ModelSerializer):
+    session_name = serializers.CharField(source="academic_session.name", read_only=True)
+    programme_name = serializers.CharField(source="programme.name", read_only=True)
+    faculty_name = serializers.CharField(source="faculty.name", read_only=True)
+    subject_code = serializers.CharField(source="subject.subject_code", read_only=True)
+    subject_name = serializers.CharField(source="subject.subject_name", read_only=True)
+    section_names = serializers.SerializerMethodField()
+    mapping_ids = serializers.PrimaryKeyRelatedField(
+        source="mappings",
+        many=True,
+        queryset=FacultyMapping.objects.select_related("section", "faculty", "subject").all(),
+    )
+
+    class Meta:
+        model = CombinedClassGroup
+        fields = [
+            "id",
+            "academic_session",
+            "session_name",
+            "programme",
+            "programme_name",
+            "semester",
+            "faculty",
+            "faculty_name",
+            "subject",
+            "subject_code",
+            "subject_name",
+            "mapping_ids",
+            "section_names",
+            "is_active",
+            "created_at",
+        ]
+
+    def get_section_names(self, obj: CombinedClassGroup) -> list[str]:
+        return [
+            m.section.section_name
+            for m in obj.mappings.select_related("section").all()
+            if m.section
+        ]
+
+    def validate(self, attrs):
+        mappings = attrs.get("mappings", [])
+        faculty = attrs.get("faculty")
+        subject = attrs.get("subject")
+        if len(mappings) < 2:
+            raise serializers.ValidationError("Select at least 2 classes/sections to combine.")
+        for m in mappings:
+            if faculty and m.faculty_id != faculty.id:
+                raise serializers.ValidationError("All selected mappings must belong to the same faculty.")
+            if subject and m.subject.subject_code != subject.subject_code:
+                raise serializers.ValidationError("All selected mappings must share the same subject code.")
+        return attrs
 
 
 class ApiSyncLogSerializer(serializers.ModelSerializer):
