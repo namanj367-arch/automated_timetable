@@ -48,7 +48,6 @@ def generate_time_slots_for_configuration(
     period_mins = config.period_duration_minutes
     lunch_start = config.lunch_start_time
     lunch_end = config.lunch_end_time
-    max_periods = config.max_daily_periods_per_section or 0
 
     created_or_existing: list[TimeSlot] = []
 
@@ -56,12 +55,9 @@ def generate_time_slots_for_configuration(
         day_int = int(day)
         cursor = start_t
         slot_num = 1
-        teaching_count = 0
         lunch_inserted = False
 
         while cursor < end_t:
-            if max_periods > 0 and teaching_count >= max_periods:
-                break
 
             # Insert lunch break when cursor reaches lunch window
             if not lunch_inserted and cursor >= lunch_start and cursor < lunch_end:
@@ -119,7 +115,6 @@ def generate_time_slots_for_configuration(
             created_or_existing.append(slot)
             cursor = next_cursor
             slot_num += 1
-            teaching_count += 1
 
     return created_or_existing
 

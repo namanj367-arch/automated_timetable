@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Plus, Trash2 } from 'lucide-react';
+import { Download, Plus, Trash2, Upload } from 'lucide-react';
 import { DataTable, type Column } from '../../components/common/DataTable';
 import { ErrorBanner } from '../../components/common/ErrorBanner';
 import { Modal } from '../../components/common/Modal';
@@ -9,6 +9,7 @@ import {
   createClassroom,
   deleteClassroom,
   fetchClassrooms,
+  importClassroomsExcel,
   updateClassroom,
 } from '../../services/masterService';
 import type { Classroom } from '../../types/api';
@@ -32,6 +33,10 @@ export function ClassroomsPage() {
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Classroom | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
 
   const { register, handleSubmit, reset, watch } = useForm<ClassroomFormValues>({
     defaultValues: {
@@ -129,6 +134,43 @@ export function ClassroomsPage() {
     }
   };
 
+  const handleImportSubmit = async () => {
+    if (!importFile) {
+      setError('Please select an Excel (.xlsx) or CSV (.csv) file.');
+      return;
+    }
+    setImporting(true);
+    setError(null);
+    setImportMsg(null);
+    try {
+      const res = await importClassroomsExcel(importFile);
+      const errNote = res.errors.length > 0 ? ` (${res.errors.length} row warning(s))` : '';
+      setImportMsg(`Imported classrooms: ${res.created} created, ${res.updated} updated${errNote}.`);
+      setImportOpen(false);
+      setImportFile(null);
+      await loadRooms();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const downloadSampleCsv = () => {
+    const csv = [
+      'name,building,room_type,capacity,computer_count,has_ac,is_active',
+      'MG-101,Mahatma Gandhi Block,classroom,60,,No,Yes',
+      'MGSF-LAB-1,Mahatma Gandhi Block,laboratory,40,35,Yes,Yes',
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'classrooms_template.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const columns: Column<Classroom>[] = [
     { key: 'name', header: 'Room / Lab', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
     { key: 'building', header: 'Building', render: (r) => r.building || '—' },
@@ -197,6 +239,17 @@ export function ClassroomsPage() {
           </select>
           <button
             type="button"
+            onClick={() => {
+              setImportFile(null);
+              setImportOpen(true);
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Upload className="h-4 w-4" />
+            Import Excel
+          </button>
+          <button
+            type="button"
             onClick={openCreate}
             className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
           >
@@ -207,6 +260,11 @@ export function ClassroomsPage() {
       </div>
 
       {error && <ErrorBanner message={error} onRetry={loadRooms} />}
+      {importMsg && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+          {importMsg}
+        </div>
+      )}
 
       <DataTable
         columns={columns}
@@ -301,8 +359,58 @@ export function ClassroomsPage() {
             >
               Save
             </button>
+            </div>
+          </form>
+        </Modal>
+
+      <Modal
+        open={importOpen}
+        title="Import Classrooms & Labs from Excel / CSV"
+        onClose={() => setImportOpen(false)}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600">
+            Upload an <strong>.xlsx</strong> or <strong>.csv</strong> file with columns:{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">name</code>,{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">building</code>,{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">room_type</code> (classroom / laboratory),{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">capacity</code>,{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">computer_count</code>,{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">has_ac</code> (Yes/No),{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5">is_active</code> (Yes/No).
+          </p>
+          <button
+            type="button"
+            onClick={downloadSampleCsv}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:underline"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download Sample Template (.csv)
+          </button>
+          <input
+            type="file"
+            accept=".xlsx,.xlsm,.csv"
+            onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+            className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-700"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(false)}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!importFile || importing}
+              onClick={() => void handleImportSubmit()}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {importing ? 'Importing...' : 'Upload & Import'}
+            </button>
           </div>
-        </form>
+        </div>
       </Modal>
     </div>
   );

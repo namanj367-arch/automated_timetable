@@ -32,7 +32,6 @@ interface ConfigFormValues {
   lunch_start_time: string;
   lunch_end_time: string;
   practical_consecutive_periods: number;
-  max_daily_periods_per_section: number;
   is_default: boolean;
 }
 
@@ -42,7 +41,6 @@ const DEFAULT_FORM: ConfigFormValues = {
   lunch_start_time: '12:40',
   lunch_end_time: '13:40',
   practical_consecutive_periods: 2,
-  max_daily_periods_per_section: 7,
   is_default: true,
 };
 
@@ -91,7 +89,6 @@ export function ConfigurationPage() {
       lunch_start_time: cfg.lunch_start_time.slice(0, 5),
       lunch_end_time: cfg.lunch_end_time.slice(0, 5),
       practical_consecutive_periods: cfg.practical_consecutive_periods,
-      max_daily_periods_per_section: cfg.max_daily_periods_per_section,
       is_default: cfg.is_default,
     });
     setModalOpen(true);
@@ -110,14 +107,13 @@ export function ConfigurationPage() {
     }
     setError(null);
     try {
-      const periodsPerDay = Number(values.max_daily_periods_per_section);
       const payload = {
         ...values,
         working_days: workingDays,
         period_duration_minutes: Number(values.period_duration_minutes),
         practical_consecutive_periods: Number(values.practical_consecutive_periods),
-        max_daily_periods_per_section: periodsPerDay,
-        max_daily_periods_per_faculty: periodsPerDay,
+        max_daily_periods_per_section: editing ? editing.max_daily_periods_per_section : 12,
+        max_daily_periods_per_faculty: editing ? editing.max_daily_periods_per_faculty : 12,
       };
       const saved = editing
         ? await updateConfiguration(editing.id, payload)
@@ -224,10 +220,6 @@ export function ConfigurationPage() {
                 <dd className="font-medium text-slate-900">
                   {cfg.practical_consecutive_periods} consecutive periods
                 </dd>
-                <dt className="text-slate-500">No. of Periods / Day</dt>
-                <dd className="font-medium text-slate-900">
-                  {cfg.max_daily_periods_per_section} periods
-                </dd>
               </dl>
               <div className="mt-4 border-t border-slate-100 pt-3">
                 <Link
@@ -289,15 +281,6 @@ export function ConfigurationPage() {
             <div>
               <label className="block text-xs font-medium text-slate-700">Lunch End</label>
               <input type="time" {...register('lunch_end_time', { required: true })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </div>
-            <div className="col-span-2">
-              <label className="block text-xs font-medium text-slate-700">No. of Periods per Day</label>
-              <input
-                type="number"
-                min={1}
-                {...register('max_daily_periods_per_section', { required: true, min: 1 })}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
             </div>
           </div>
           <label className="flex items-center gap-2 text-sm text-slate-700">

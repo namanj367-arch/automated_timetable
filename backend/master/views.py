@@ -4,6 +4,7 @@ from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -195,6 +196,167 @@ class ClassroomViewSet(viewsets.ModelViewSet):
     filterset_fields = ["room_type", "is_active", "building"]
     search_fields = ["name", "building"]
     ordering_fields = ["name", "capacity"]
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="import-excel",
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def import_excel(self, request):
+        """Bulk-create or update classrooms/labs from an uploaded .xlsx or .csv file."""
+        import csv
+        import io
+        import openpyxl
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"detail": "No file uploaded."}, status=status.HTTP_400_BAD_REQUEST)
+
+        filename = (upload.name or "").lower()
+        rows: list[list] = []
+        try:
+            if filename.endswith(".csv"):
+                text = upload.read().decode("utf-8-sig")
+                rows = list(csv.reader(io.StringIO(text)))
+            elif filename.endswith((".xlsx", ".xlsm")):
+                wb = openpyxl.load_workbook(upload, read_only=True, data_only=True)
+                ws = wb.active
+                rows = [list(r) for r in ws.iter_rows(values_only=True)]
+            else:
+                return Response(
+                    {"detail": "Unsupported file type. Please upload an .xlsx or .csv file."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        except Exception as exc:
+            return Response(
+                {"detail": f"Could not read file: {exc}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if len(rows) < 2:
+            return Response(
+                {"detail": "File must contain a header row and at least one data row."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        def norm_header(val) -> str:
+            return str(val or "").strip().lower().replace(" ", "_").replace("-", "_")
+
+        headers = [norm_header(h) for h in rows[0]]
+
+        def find_col(*aliases: str) -> int | None:
+            for a in aliases:
+                if a in headers:
+                    return headers.index(a)
+            return None
+
+        col_name = find_col("name", "room_name", "room", "code", "room_code")
+        if col_name is None:
+            return Response(
+                {"detail": "Missing required 'name' (or 'room_name') column in header."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        col_building = find_col("building", "block")
+        col_type = find_col("room_type", "type")
+        col_cap = find_col("capacity", "seats")
+        col_pc = find_col("computer_count", "computers", "no_of_computers", "pcs")
+        col_ac = find_col("has_ac", "ac", "ac_status")
+        col_active = find_col("is_active", "active", "status")
+
+        def parse_bool(val, default: bool) -> bool:
+            if val is None or str(val).strip() == "":
+                return default
+            s = str(val).strip().lower()
+            if s in ("true", "1", "yes", "y", "ac", "active"):
+                return True
+            if s in ("false", "0", "no", "n", "non-ac", "non_ac", "inactive"):
+                return False
+            return default
+
+        def parse_room_type(val) -> str:
+            s = str(val or "").strip().lower()
+            if "lab" in s:
+                return Classroom.ROOM_LABORATORY
+            if "seminar" in s:
+                return Classroom.ROOM_SEMINAR_HALL
+            if "auditorium" in s:
+                return Classroom.ROOM_AUDITORIUM
+            return Classroom.ROOM_CLASSROOM
+
+        created = 0
+        updated = 0
+        errors: list[str] = []
+
+        for idx, row in enumerate(rows[1:], start=2):
+            if not any(v is not None and str(v).strip() != "" for v in row):
+                continue
+            raw_name = row[col_name] if col_name < len(row) else None
+            name = str(raw_name or "").strip()
+            if not name:
+                errors.append(f"Row {idx}: missing room name.")
+                continue
+
+            building = (
+                str(row[col_building] or "").strip()
+                if col_building is not None and col_building < len(row)
+                else ""
+            )
+            room_type = (
+                parse_room_type(row[col_type])
+                if col_type is not None and col_type < len(row)
+                else Classroom.ROOM_CLASSROOM
+            )
+            try:
+                raw_cap = row[col_cap] if col_cap is not None and col_cap < len(row) else 60
+                capacity = int(float(raw_cap)) if raw_cap is not None and str(raw_cap).strip() != "" else 60
+                if capacity < 1:
+                    raise ValueError("capacity must be >= 1")
+            except Exception:
+                errors.append(f"Row {idx} ({name}): invalid capacity.")
+                continue
+
+            computer_count = None
+            if room_type == Classroom.ROOM_LABORATORY and col_pc is not None and col_pc < len(row):
+                raw_pc = row[col_pc]
+                if raw_pc is not None and str(raw_pc).strip() != "":
+                    try:
+                        computer_count = max(0, int(float(raw_pc)))
+                    except Exception:
+                        errors.append(f"Row {idx} ({name}): invalid computer_count.")
+                        continue
+
+            has_ac = (
+                parse_bool(row[col_ac], False)
+                if col_ac is not None and col_ac < len(row)
+                else False
+            )
+            is_active = (
+                parse_bool(row[col_active], True)
+                if col_active is not None and col_active < len(row)
+                else True
+            )
+
+            _, was_created = Classroom.objects.update_or_create(
+                name=name,
+                defaults={
+                    "building": building,
+                    "room_type": room_type,
+                    "capacity": capacity,
+                    "computer_count": computer_count,
+                    "has_ac": has_ac,
+                    "is_active": is_active,
+                },
+            )
+            if was_created:
+                created += 1
+            else:
+                updated += 1
+
+        return Response(
+            {"created": created, "updated": updated, "errors": errors},
+            status=status.HTTP_200_OK,
+        )
 
 
 class TimetableConfigurationViewSet(viewsets.ModelViewSet):
