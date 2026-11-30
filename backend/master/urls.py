@@ -7,6 +7,7 @@ from .views import (
     AcademicSessionViewSet,
     BranchViewSet,
     ClassroomViewSet,
+    CombinedClassGroupViewSet,
     CurriculumSchemeViewSet,
     DashboardStatsAPIView,
     DynamicFilterOptionsAPIView,
@@ -41,6 +42,7 @@ router.register("time-slots", TimeSlotViewSet, basename="time-slot")
 router.register("faculty-availabilities", FacultyAvailabilityViewSet, basename="faculty-availability")
 router.register("room-availabilities", RoomAvailabilityViewSet, basename="room-availability")
 router.register("subject-requirements", SubjectRequirementViewSet, basename="subject-requirement")
+router.register("combined-classes", CombinedClassGroupViewSet, basename="combined-class")
 
 urlpatterns = [
     path("dashboard-stats/", DashboardStatsAPIView.as_view(), name="dashboard-stats"),

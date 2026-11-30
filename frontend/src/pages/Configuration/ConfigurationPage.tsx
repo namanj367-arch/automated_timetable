@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
-import { Plus } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import { EmptyState } from '../../components/common/EmptyState';
 import { ErrorBanner } from '../../components/common/ErrorBanner';
 import { LoadingState } from '../../components/common/LoadingState';
@@ -9,7 +9,9 @@ import { Modal } from '../../components/common/Modal';
 import { extractApiError } from '../../services/api';
 import {
   createConfiguration,
+  deleteConfiguration,
   fetchConfigurations,
+  generateTimeSlots,
   updateConfiguration,
 } from '../../services/masterService';
 import type { TimetableConfiguration } from '../../types/api';
@@ -31,7 +33,6 @@ interface ConfigFormValues {
   lunch_end_time: string;
   practical_consecutive_periods: number;
   max_daily_periods_per_section: number;
-  max_daily_periods_per_faculty: number;
   is_default: boolean;
 }
 
@@ -42,7 +43,6 @@ const DEFAULT_FORM: ConfigFormValues = {
   lunch_end_time: '13:40',
   practical_consecutive_periods: 2,
   max_daily_periods_per_section: 7,
-  max_daily_periods_per_faculty: 5,
   is_default: true,
 };
 
@@ -92,7 +92,6 @@ export function ConfigurationPage() {
       lunch_end_time: cfg.lunch_end_time.slice(0, 5),
       practical_consecutive_periods: cfg.practical_consecutive_periods,
       max_daily_periods_per_section: cfg.max_daily_periods_per_section,
-      max_daily_periods_per_faculty: cfg.max_daily_periods_per_faculty,
       is_default: cfg.is_default,
     });
     setModalOpen(true);
@@ -111,21 +110,40 @@ export function ConfigurationPage() {
     }
     setError(null);
     try {
+      const periodsPerDay = Number(values.max_daily_periods_per_section);
       const payload = {
         ...values,
         working_days: workingDays,
         period_duration_minutes: Number(values.period_duration_minutes),
         practical_consecutive_periods: Number(values.practical_consecutive_periods),
-        max_daily_periods_per_section: Number(values.max_daily_periods_per_section),
-        max_daily_periods_per_faculty: Number(values.max_daily_periods_per_faculty),
+        max_daily_periods_per_section: periodsPerDay,
+        max_daily_periods_per_faculty: periodsPerDay,
       };
-      if (editing) {
-        await updateConfiguration(editing.id, payload);
-      } else {
-        await createConfiguration(payload);
+      const saved = editing
+        ? await updateConfiguration(editing.id, payload)
+        : await createConfiguration(payload);
+      try {
+        await generateTimeSlots(saved.id, {
+          day_start: '09:20',
+          day_end: '17:00',
+          overwrite: true,
+        });
+      } catch {
+        // Ignore if existing slots are already referenced by generated timetables
       }
       setModalOpen(false);
       reset(DEFAULT_FORM);
+      await loadConfigs();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    }
+  };
+
+  const handleDelete = async (cfg: TimetableConfiguration) => {
+    if (!window.confirm(`Delete configuration "${cfg.name}"?`)) return;
+    setError(null);
+    try {
+      await deleteConfiguration(cfg.id);
       await loadConfigs();
     } catch (err) {
       setError(extractApiError(err).message);
@@ -179,6 +197,14 @@ export function ConfigurationPage() {
                   >
                     Edit
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(cfg)}
+                    title="Delete configuration"
+                    className="text-red-600 hover:text-red-800"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
               <dl className="mt-4 grid grid-cols-2 gap-y-2 text-xs">
@@ -198,9 +224,9 @@ export function ConfigurationPage() {
                 <dd className="font-medium text-slate-900">
                   {cfg.practical_consecutive_periods} consecutive periods
                 </dd>
-                <dt className="text-slate-500">Max Section / Faculty Daily</dt>
+                <dt className="text-slate-500">No. of Periods / Day</dt>
                 <dd className="font-medium text-slate-900">
-                  {cfg.max_daily_periods_per_section} / {cfg.max_daily_periods_per_faculty}
+                  {cfg.max_daily_periods_per_section} periods
                 </dd>
               </dl>
               <div className="mt-4 border-t border-slate-100 pt-3">
@@ -264,13 +290,14 @@ export function ConfigurationPage() {
               <label className="block text-xs font-medium text-slate-700">Lunch End</label>
               <input type="time" {...register('lunch_end_time', { required: true })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Max Daily / Section</label>
-              <input type="number" {...register('max_daily_periods_per_section', { required: true })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Max Daily / Faculty</label>
-              <input type="number" {...register('max_daily_periods_per_faculty', { required: true })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            <div className="col-span-2">
+              <label className="block text-xs font-medium text-slate-700">No. of Periods per Day</label>
+              <input
+                type="number"
+                min={1}
+                {...register('max_daily_periods_per_section', { required: true, min: 1 })}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
             </div>
           </div>
           <label className="flex items-center gap-2 text-sm text-slate-700">
