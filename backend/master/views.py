@@ -1,7 +1,9 @@
 """DRF views for master data queries, dependent filter options, and internal configuration."""
 
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -16,6 +18,7 @@ from .models import (
     ApiSyncLog,
     Branch,
     Classroom,
+    CombinedClassGroup,
     CurriculumScheme,
     ExternalProgrammeMapping,
     Faculty,
@@ -36,6 +39,7 @@ from .serializers import (
     ApiSyncLogSerializer,
     BranchSerializer,
     ClassroomSerializer,
+    CombinedClassGroupSerializer,
     CurriculumSchemeDetailSerializer,
     CurriculumSchemeSerializer,
     ExternalProgrammeMappingSerializer,
@@ -226,8 +230,14 @@ class TimetableConfigurationViewSet(viewsets.ModelViewSet):
         )
 
 
+class LargeResultsSetPagination(PageNumberPagination):
+    page_size = 500
+    max_page_size = 2000
+
+
 class TimeSlotViewSet(viewsets.ModelViewSet):
     permission_classes = [IsManagerOrReadOnly]
+    pagination_class = LargeResultsSetPagination
     queryset = TimeSlot.objects.select_related("configuration").all()
     serializer_class = TimeSlotSerializer
     filterset_fields = ["configuration", "day_of_week", "is_lunch_break", "is_active"]
@@ -267,11 +277,30 @@ class SubjectRequirementViewSet(viewsets.ModelViewSet):
     filterset_fields = ["subject", "academic_session", "programme", "semester", "requires_lab"]
     search_fields = ["subject__subject_code", "subject__subject_name"]
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        branch_id = self.request.query_params.get("branch")
+        if branch_id:
+            mapping_qs = FacultyMapping.objects.filter(section__branch_id=branch_id)
+            session_id = self.request.query_params.get("academic_session")
+            programme_id = self.request.query_params.get("programme")
+            semester = self.request.query_params.get("semester")
+            if session_id:
+                mapping_qs = mapping_qs.filter(academic_session_id=session_id)
+            if programme_id:
+                mapping_qs = mapping_qs.filter(section__programme_id=programme_id)
+            if semester:
+                mapping_qs = mapping_qs.filter(section__semester=semester)
+            subject_ids = mapping_qs.values_list("subject_id", flat=True).distinct()
+            qs = qs.filter(subject_id__in=subject_ids)
+        return qs
+
     @action(detail=False, methods=["post"], url_path="initialize")
     def initialize(self, request):
         session_id = request.data.get("academic_session")
         programme_id = request.data.get("programme")
         semester = request.data.get("semester")
+        branch_id = request.data.get("branch")
         if not session_id or not programme_id or not semester:
             return Response(
                 {"detail": "academic_session, programme, and semester are required."},
@@ -281,6 +310,7 @@ class SubjectRequirementViewSet(viewsets.ModelViewSet):
             academic_session_id=int(session_id),
             programme_id=int(programme_id),
             semester=str(semester),
+            branch_id=int(branch_id) if branch_id else None,
         )
         return Response(
             {
@@ -289,6 +319,139 @@ class SubjectRequirementViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_200_OK,
         )
+
+    @action(detail=False, methods=["post"], url_path="reset")
+    def reset_to_api(self, request):
+        session_id = request.data.get("academic_session")
+        programme_id = request.data.get("programme")
+        semester = request.data.get("semester")
+        branch_id = request.data.get("branch")
+        if not session_id or not programme_id or not semester:
+            return Response(
+                {"detail": "academic_session, programme, and semester are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reqs = initialize_subject_requirements(
+            academic_session_id=int(session_id),
+            programme_id=int(programme_id),
+            semester=str(semester),
+            branch_id=int(branch_id) if branch_id else None,
+            reset_existing=True,
+        )
+        return Response(
+            {
+                "count": len(reqs),
+                "requirements": SubjectRequirementSerializer(reqs, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CombinedClassGroupViewSet(viewsets.ModelViewSet):
+    """Manage combined/merged classes where one teacher teaches the same subject to multiple sections together."""
+
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = (
+        CombinedClassGroup.objects.select_related(
+            "academic_session",
+            "programme",
+            "faculty",
+            "subject",
+        )
+        .prefetch_related("mappings__section")
+        .all()
+    )
+    serializer_class = CombinedClassGroupSerializer
+    filterset_fields = ["academic_session", "programme", "semester", "faculty", "subject", "is_active"]
+
+    @action(detail=False, methods=["get"], url_path="candidates")
+    def candidates(self, request):
+        """Return all (session, programme, semester, subject, faculty) groups with 2+ mapped sections."""
+        qs = FacultyMapping.objects.select_related(
+            "academic_session",
+            "faculty",
+            "subject",
+            "section",
+            "section__programme",
+            "section__branch",
+        ).filter(section__isnull=False, section__programme__isnull=False)
+
+        session_id = request.query_params.get("academic_session")
+        programme_id = request.query_params.get("programme")
+        semester = request.query_params.get("semester")
+        if session_id:
+            qs = qs.filter(academic_session_id=session_id)
+        if programme_id:
+            qs = qs.filter(section__programme_id=programme_id)
+        if semester:
+            qs = qs.filter(section__semester=semester)
+
+        groups: dict[tuple, list[FacultyMapping]] = {}
+        for m in qs.order_by("section__section_name"):
+            key = (
+                m.academic_session_id,
+                m.section.programme_id,
+                m.section.semester,
+                m.subject.subject_code,
+                m.faculty_id,
+            )
+            groups.setdefault(key, []).append(m)
+
+        # Preload existing active combined mapping IDs so UI can show already-combined status
+        existing_mapping_ids = set(
+            CombinedClassGroup.objects.filter(is_active=True).values_list("mappings__id", flat=True)
+        )
+
+        results = []
+        for (_sid, _pid, sem, _sub_id, _fac_id), items in groups.items():
+            if len(items) < 2:
+                continue
+            first = items[0]
+            branches = sorted(
+                {
+                    m.section.branch.name
+                    for m in items
+                    if m.section and m.section.branch
+                }
+            )
+            results.append(
+                {
+                    "key": f"{first.academic_session_id}-{first.section.programme_id}-{sem}-{first.subject_id}-{first.faculty_id}",
+                    "academic_session": first.academic_session_id,
+                    "session_name": first.academic_session.name,
+                    "programme": first.section.programme_id,
+                    "programme_name": first.section.programme.name,
+                    "semester": sem,
+                    "branches": branches,
+                    "subject": first.subject_id,
+                    "subject_code": first.subject.subject_code,
+                    "subject_name": first.subject.subject_name,
+                    "faculty": first.faculty_id,
+                    "faculty_name": first.faculty.name,
+                    "mappings": [
+                        {
+                            "id": m.id,
+                            "section_id": m.section_id,
+                            "section_name": m.section.section_name,
+                            "branch_name": m.section.branch.name if m.section.branch else "",
+                            "sub_section_name": m.sub_section_name or "",
+                            "already_combined": m.id in existing_mapping_ids,
+                        }
+                        for m in items
+                    ],
+                }
+            )
+
+        results.sort(
+            key=lambda r: (
+                r["session_name"],
+                r["programme_name"],
+                r["semester"],
+                r["subject_code"],
+                r["faculty_name"],
+            )
+        )
+        return Response({"count": len(results), "results": results})
 
 
 class DashboardStatsAPIView(APIView):
@@ -326,6 +489,7 @@ class DynamicFilterOptionsAPIView(APIView):
         session_id = request.query_params.get("academic_session")
         school_id = request.query_params.get("school")
         programme_id = request.query_params.get("programme")
+        branch_id = request.query_params.get("branch")
 
         qs = Section.objects.all()
         if session_id:
@@ -344,7 +508,17 @@ class DynamicFilterOptionsAPIView(APIView):
             many=True,
         ).data
 
-        sem_qs = qs.filter(programme_id=programme_id) if programme_id else qs
+        branch_qs = qs.filter(programme_id=programme_id) if programme_id else qs
+        branch_ids = (
+            branch_qs.exclude(branch_id__isnull=True).values_list("branch_id", flat=True).distinct()
+        )
+        branches = BranchSerializer(
+            Branch.objects.select_related("programme").filter(id__in=branch_ids),
+            many=True,
+        ).data
+
+        sem_qs = branch_qs.filter(branch_id=branch_id) if branch_id else branch_qs
+        sem_qs = sem_qs.filter(Q(student_count__gt=0) | Q(faculty_mappings__isnull=False))
         semesters = sorted(
             set(sem_qs.exclude(semester="").values_list("semester", flat=True).distinct())
         )
@@ -353,6 +527,7 @@ class DynamicFilterOptionsAPIView(APIView):
             {
                 "schools": schools,
                 "programmes": programmes,
+                "branches": branches,
                 "semesters": semesters,
             }
         )

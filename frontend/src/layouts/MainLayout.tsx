@@ -19,19 +19,29 @@ import { Link, NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { checkBackendHealth } from '../services/api';
 
-const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/master-data', label: 'Master Data', icon: Database },
-  { to: '/faculty', label: 'Faculty', icon: Users },
-  { to: '/sections', label: 'Sections', icon: Layers },
-  { to: '/subjects', label: 'Subjects & Scheme', icon: BookOpen },
-  { to: '/classrooms', label: 'Classrooms & Labs', icon: Building2 },
-  { to: '/configuration', label: 'Configuration', icon: Sliders },
-  { to: '/time-slots', label: 'Time Slots', icon: Clock },
-  { to: '/generate', label: 'Generate Timetable', icon: Sparkles },
-  { to: '/timetables', label: 'Timetable Viewer', icon: CalendarDays },
-  { to: '/synchronization', label: 'API Synchronization', icon: RefreshCw },
-  { to: '/settings', label: 'Settings', icon: Settings },
+const NAV_SECTIONS = [
+  {
+    title: 'API Data (Read-Only)',
+    items: [
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+      { to: '/master-data', label: 'Master Data', icon: Database },
+      { to: '/faculty', label: 'Faculty', icon: Users },
+      { to: '/sections', label: 'Sections', icon: Layers },
+      { to: '/subjects', label: 'Subjects & Scheme', icon: BookOpen },
+    ],
+  },
+  {
+    title: 'Timetable & Setup',
+    items: [
+      { to: '/classrooms', label: 'Classrooms & Labs', icon: Building2 },
+      { to: '/configuration', label: 'Configuration', icon: Sliders },
+      { to: '/time-slots', label: 'Time Slots', icon: Clock },
+      { to: '/generate', label: 'Generate Timetable', icon: Sparkles },
+      { to: '/timetables', label: 'Timetable Viewer', icon: CalendarDays },
+      { to: '/synchronization', label: 'API Synchronization', icon: RefreshCw },
+      { to: '/settings', label: 'Settings', icon: Settings },
+    ],
+  },
 ];
 
 export function MainLayout() {
@@ -54,23 +64,30 @@ export function MainLayout() {
   }, []);
 
   const navLinks = (
-    <nav className="flex-1 space-y-1 px-3 py-4">
-      {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-        <NavLink
-          key={to}
-          to={to}
-          end={end}
-          onClick={() => setMobileOpen(false)}
-          className={({ isActive }) =>
-            `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${isActive
-              ? 'bg-indigo-50 text-indigo-700'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`
-          }
-        >
-          <Icon className="h-4 w-4 shrink-0" />
-          <span>{label}</span>
-        </NavLink>
+    <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      {NAV_SECTIONS.map((section) => (
+        <div key={section.title} className="space-y-1">
+          <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {section.title}
+          </p>
+          {section.items.map(({ to, label, icon: Icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              onClick={() => setMobileOpen(false)}
+              className={({ isActive }) =>
+                `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${isActive
+                  ? 'bg-indigo-50 text-indigo-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`
+              }
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </div>
       ))}
     </nav>
   );

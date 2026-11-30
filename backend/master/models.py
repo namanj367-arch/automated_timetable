@@ -407,7 +407,9 @@ class Classroom(TimestampedModel):
     building = models.CharField(max_length=100, blank=True, default="")
     room_type = models.CharField(max_length=30, choices=ROOM_TYPE_CHOICES, default=ROOM_CLASSROOM)
     capacity = models.PositiveIntegerField()
+    computer_count = models.PositiveIntegerField(null=True, blank=True)
     equipment = models.JSONField(default=list, blank=True)
+    has_ac = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -612,6 +614,43 @@ class SubjectRequirement(TimestampedModel):
         return f"{self.subject.subject_code} (T:{self.theory_periods_per_week}, P:{self.practical_sessions_per_week})"
 
 
+class CombinedClassGroup(TimestampedModel):
+    """Links two or more FacultyMappings (same teacher & subject across different sections) to be scheduled together."""
+
+    academic_session = models.ForeignKey(
+        AcademicSession,
+        on_delete=models.CASCADE,
+        related_name="combined_class_groups",
+    )
+    programme = models.ForeignKey(
+        Programme,
+        on_delete=models.CASCADE,
+        related_name="combined_class_groups",
+    )
+    semester = models.CharField(max_length=50)
+    faculty = models.ForeignKey(
+        Faculty,
+        on_delete=models.CASCADE,
+        related_name="combined_class_groups",
+    )
+    subject = models.ForeignKey(
+        Subject,
+        on_delete=models.CASCADE,
+        related_name="combined_class_groups",
+    )
+    mappings = models.ManyToManyField(
+        FacultyMapping,
+        related_name="combined_groups",
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"Combined: {self.subject.subject_code} - {self.faculty.name} ({self.semester})"
+
+
 class Timetable(TimestampedModel):
     """Versioned timetable for a Programme + Semester + AcademicSession."""
 
@@ -751,6 +790,13 @@ class TimetableEntry(TimestampedModel):
     )
     is_practical_block = models.BooleanField(default=False)
     block_group_id = models.UUIDField(null=True, blank=True)
+    combined_group = models.ForeignKey(
+        CombinedClassGroup,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="timetable_entries",
+    )
     sub_section_name = models.CharField(max_length=100, null=True, blank=True)
 
     class Meta:

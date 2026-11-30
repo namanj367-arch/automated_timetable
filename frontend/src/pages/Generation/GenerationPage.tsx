@@ -38,12 +38,15 @@ export function GenerationPage() {
   const [configId, setConfigId] = useState('');
 
   const [generating, setGenerating] = useState(false);
+  const [progressText, setProgressText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{
-    timetable: Timetable;
-    generation_run: TimetableGenerationRun;
-    validation: TimetableValidationReport;
-  } | null>(null);
+  const [results, setResults] = useState<
+    {
+      timetable: Timetable;
+      generation_run: TimetableGenerationRun;
+      validation: TimetableValidationReport;
+    }[]
+  >([]);
 
   useEffect(() => {
     Promise.all([fetchAcademicSessions(), fetchConfigurations()])
@@ -74,7 +77,7 @@ export function GenerationPage() {
     fetchSections({
       academic_session: sessionId,
       programme: programmeId,
-      semester,
+      semester: semester === '__ALL__' ? undefined : semester,
     })
       .then((res) => setScopeSections(res.results))
       .catch(() => setScopeSections([]));
@@ -85,20 +88,48 @@ export function GenerationPage() {
       setError('Select Academic Session, Programme, and Semester before generating.');
       return;
     }
+    const targetSemesters = semester === '__ALL__' ? options.semesters : [semester];
+    if (targetSemesters.length === 0) {
+      setError('No active semesters found for the selected Programme and Session.');
+      return;
+    }
+
     setGenerating(true);
     setError(null);
-    setResult(null);
+    setResults([]);
+    const collected: {
+      timetable: Timetable;
+      generation_run: TimetableGenerationRun;
+      validation: TimetableValidationReport;
+    }[] = [];
+    const failures: string[] = [];
+
     try {
-      const res = await generateTimetable({
-        academic_session: Number(sessionId),
-        programme: Number(programmeId),
-        semester,
-        configuration: configId ? Number(configId) : undefined,
-      });
-      setResult(res);
-    } catch (err) {
-      setError(extractApiError(err).message);
+      for (let i = 0; i < targetSemesters.length; i++) {
+        const sem = targetSemesters[i];
+        setProgressText(
+          targetSemesters.length > 1
+            ? `Generating ${i + 1}/${targetSemesters.length}: ${sem}...`
+            : `Generating ${sem}...`,
+        );
+        try {
+          const res = await generateTimetable({
+            academic_session: Number(sessionId),
+            programme: Number(programmeId),
+            semester: sem,
+            configuration: configId ? Number(configId) : undefined,
+          });
+          collected.push(res);
+        } catch (err) {
+          failures.push(`${sem}: ${extractApiError(err).message}`);
+        }
+      }
+      setResults(collected);
+      if (failures.length > 0) {
+        setError(failures.join(' | '));
+      }
     } finally {
+      setProgressText(null);
       setGenerating(false);
     }
   };
@@ -115,27 +146,6 @@ export function GenerationPage() {
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div>
-            <label className="block text-xs font-medium text-slate-600">Academic Session</label>
-            <select
-              value={sessionId}
-              onChange={(e) => {
-                setSessionId(e.target.value);
-                setSchoolId('');
-                setProgrammeId('');
-                setSemester('');
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select Session...</option>
-              {sessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
             <label className="block text-xs font-medium text-slate-600">School (Optional)</label>
             <select
               value={schoolId}
@@ -148,6 +158,26 @@ export function GenerationPage() {
             >
               <option value="">All Schools</option>
               {options.schools.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600">Academic Session</label>
+            <select
+              value={sessionId}
+              onChange={(e) => {
+                setSessionId(e.target.value);
+                setProgrammeId('');
+                setSemester('');
+              }}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="">Select Session...</option>
+              {sessions.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
@@ -182,6 +212,11 @@ export function GenerationPage() {
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
               <option value="">Select Semester...</option>
+              {options.semesters.length > 1 && (
+                <option value="__ALL__">
+                  All Semesters ({options.semesters.length})
+                </option>
+              )}
               {options.semesters.map((sem) => (
                 <option key={sem} value={sem}>
                   {sem}
@@ -222,38 +257,41 @@ export function GenerationPage() {
             className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             <Sparkles className="h-4 w-4" />
-            {generating ? 'Generating Timetable...' : 'Generate Draft Timetable'}
+            {generating ? progressText || 'Generating Timetable...' : 'Generate Draft Timetable'}
           </button>
         </div>
       </div>
 
       {error && <ErrorBanner message={error} />}
 
-      {result && (
-        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      {results.map((res) => (
+        <div
+          key={res.timetable.id}
+          className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              {result.validation.is_valid ? (
+              {res.validation.is_valid ? (
                 <CheckCircle2 className="h-6 w-6 text-emerald-600" />
               ) : (
                 <AlertTriangle className="h-6 w-6 text-amber-600" />
               )}
               <div>
                 <h3 className="text-base font-semibold text-slate-900">
-                  {result.timetable.programme_name} — Sem {result.timetable.semester} (v
-                  {result.timetable.version})
+                  {res.timetable.programme_name} — {res.timetable.semester} (v
+                  {res.timetable.version})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Scheduled {result.generation_run.scheduled_sessions} /{' '}
-                  {result.generation_run.total_required_sessions} sessions · Clashes:{' '}
-                  {result.validation.total_clashes}
+                  Scheduled {res.generation_run.scheduled_sessions} /{' '}
+                  {res.generation_run.total_required_sessions} sessions · Clashes:{' '}
+                  {res.validation.total_clashes}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-3">
-              <StatusBadge status={result.timetable.status} />
+              <StatusBadge status={res.timetable.status} />
               <Link
-                to={`/timetables?timetable=${result.timetable.id}`}
+                to={`/timetables?timetable=${res.timetable.id}`}
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700"
               >
                 Open in Timetable Viewer →
@@ -261,14 +299,14 @@ export function GenerationPage() {
             </div>
           </div>
 
-          {result.generation_run.report.unscheduled &&
-            result.generation_run.report.unscheduled.length > 0 && (
+          {res.generation_run.report.unscheduled &&
+            res.generation_run.report.unscheduled.length > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
                 <p className="font-semibold">
-                  Unscheduled Sessions ({result.generation_run.report.unscheduled.length}):
+                  Unscheduled Sessions ({res.generation_run.report.unscheduled.length}):
                 </p>
                 <ul className="mt-2 list-disc pl-5 space-y-1">
-                  {result.generation_run.report.unscheduled.map((u, idx) => (
+                  {res.generation_run.report.unscheduled.map((u, idx) => (
                     <li key={idx}>
                       {u.section} · {u.subject} ({u.type}) — {u.faculty}: {u.reason}
                     </li>
@@ -277,7 +315,7 @@ export function GenerationPage() {
               </div>
             )}
         </div>
-      )}
+      ))}
     </div>
   );
 }

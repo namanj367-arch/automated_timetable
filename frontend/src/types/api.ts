@@ -144,7 +144,9 @@ export interface Classroom {
   room_type: 'classroom' | 'laboratory' | 'seminar_hall' | 'auditorium';
   room_type_display: string;
   capacity: number;
+  computer_count: number | null;
   equipment: string[];
+  has_ac: boolean;
   is_active: boolean;
 }
 
@@ -239,6 +241,7 @@ export interface Timetable {
   session_name: string;
   programme: number;
   programme_name: string;
+  school_id?: number | null;
   semester: string;
   configuration: number;
   configuration_name: string;
@@ -258,6 +261,7 @@ export interface TimetableEntry {
   timetable: number;
   section: number;
   section_name: string;
+  branch_name?: string;
   subject: number;
   subject_code: string;
   subject_name: string;
@@ -285,6 +289,7 @@ export interface TimetableGenerationRun {
   session_name: string;
   programme: number;
   programme_name: string;
+  school_id?: number | null;
   semester: string;
   status: string;
   total_required_sessions: number;
@@ -343,6 +348,52 @@ export interface DashboardStats {
 export interface DynamicFilterOptions {
   schools: School[];
   programmes: Programme[];
+  branches?: Branch[];
   semesters: string[];
+}
+
+export interface CombinedClassGroup {
+  id: number;
+  academic_session: number;
+  session_name: string;
+  programme: number;
+  programme_name: string;
+  school_id?: number | null;
+  semester: string;
+  faculty: number;
+  faculty_name: string;
+  subject: number;
+  subject_code: string;
+  subject_name: string;
+  mapping_ids: number[];
+  section_names: string[];
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface CombinedClassCandidateMapping {
+  id: number;
+  section_id: number;
+  section_name: string;
+  branch_name: string;
+  sub_section_name: string;
+  already_combined: boolean;
+}
+
+export interface CombinedClassCandidate {
+  key: string;
+  academic_session: number;
+  session_name: string;
+  programme: number;
+  programme_name: string;
+  school_id?: number | null;
+  semester: string;
+  branches: string[];
+  subject: number;
+  subject_code: string;
+  subject_name: string;
+  faculty: number;
+  faculty_name: string;
+  mappings: CombinedClassCandidateMapping[];
 }
 

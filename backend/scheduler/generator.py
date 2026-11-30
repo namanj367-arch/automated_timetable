@@ -11,6 +11,7 @@ from django.utils import timezone
 from master.models import (
     AcademicSession,
     Classroom,
+    CombinedClassGroup,
     FacultyAvailability,
     FacultyMapping,
     Programme,
@@ -26,6 +27,7 @@ from master.models import (
 )
 from scheduler.constraints import (
     find_consecutive_slot_pairs,
+    get_active_cross_timetable_ids,
     is_faculty_available,
     is_room_available,
     is_room_suitable,
@@ -38,11 +40,12 @@ from scheduler.validators import validate_timetable
 class SchedulingTask:
     """Single unit of work (1 theory/tutorial period or 1 consecutive practical block)."""
 
-    mapping: FacultyMapping
+    mappings: list[FacultyMapping]
     session_type: str
     consecutive_periods: int
     requires_lab: bool
     required_capacity: int
+    combined_group: CombinedClassGroup | None = None
 
 
 class TimetableGenerator:
@@ -133,13 +136,44 @@ class TimetableGenerator:
             )
         }
 
+        # Group combined-class mappings into shared scheduling units
+        mapping_by_id = {m.id: m for m in mappings}
+        combined_groups = list(
+            CombinedClassGroup.objects.prefetch_related("mappings")
+            .filter(
+                academic_session=self.academic_session,
+                programme=self.programme,
+                semester=self.semester,
+                is_active=True,
+            )
+        )
+        scheduling_units: list[tuple[list[FacultyMapping], CombinedClassGroup | None]] = []
+        grouped_mapping_ids: set[int] = set()
+        for cg in combined_groups:
+            cg_mappings = [
+                mapping_by_id[mid]
+                for mid in cg.mappings.values_list("id", flat=True)
+                if mid in mapping_by_id and mid not in grouped_mapping_ids
+            ]
+            if len(cg_mappings) >= 2:
+                scheduling_units.append((cg_mappings, cg))
+                grouped_mapping_ids.update(m.id for m in cg_mappings)
+
+        for m in mappings:
+            if m.id not in grouped_mapping_ids:
+                scheduling_units.append(([m], None))
+
         # Build scheduling tasks (practicals first, then theory/tutorials)
         practical_tasks: list[SchedulingTask] = []
         single_tasks: list[SchedulingTask] = []
 
-        for m in mappings:
+        for unit_mappings, cg in scheduling_units:
+            m = unit_mappings[0]
             req = req_map.get(m.subject_id)
-            cap = m.sub_section_student_count or m.student_count or m.section.student_count or 1
+            cap = sum(
+                um.sub_section_student_count or um.student_count or um.section.student_count or 1
+                for um in unit_mappings
+            )
 
             if req:
                 prac_sessions = req.practical_sessions_per_week
@@ -158,33 +192,57 @@ class TimetableGenerator:
             for _ in range(prac_sessions):
                 practical_tasks.append(
                     SchedulingTask(
-                        mapping=m,
+                        mappings=unit_mappings,
                         session_type=TimetableEntry.SESSION_PRACTICAL,
                         consecutive_periods=consec,
                         requires_lab=req_lab or True,
                         required_capacity=cap,
+                        combined_group=cg,
                     )
                 )
             for _ in range(theory_periods):
                 single_tasks.append(
                     SchedulingTask(
-                        mapping=m,
+                        mappings=unit_mappings,
                         session_type=TimetableEntry.SESSION_THEORY,
                         consecutive_periods=1,
                         requires_lab=False,
                         required_capacity=cap,
+                        combined_group=cg,
                     )
                 )
             for _ in range(tut_periods):
                 single_tasks.append(
                     SchedulingTask(
-                        mapping=m,
+                        mappings=unit_mappings,
                         session_type=TimetableEntry.SESSION_TUTORIAL,
                         consecutive_periods=1,
                         requires_lab=False,
                         required_capacity=cap,
+                        combined_group=cg,
                     )
                 )
+
+        # Sort tasks hardest-first (combined classes & highest-load faculty first)
+        fac_load: dict[int, int] = defaultdict(int)
+        for t in practical_tasks:
+            fac_load[t.mappings[0].faculty_id] += t.consecutive_periods
+        for t in single_tasks:
+            fac_load[t.mappings[0].faculty_id] += 1
+
+        practical_tasks.sort(
+            key=lambda t: (
+                -len(t.mappings),
+                sum(1 for r in classrooms if is_room_suitable(r, t.required_capacity, t.requires_lab)),
+                -fac_load[t.mappings[0].faculty_id],
+            )
+        )
+        single_tasks.sort(
+            key=lambda t: (
+                -len(t.mappings),
+                -fac_load[t.mappings[0].faculty_id],
+            )
+        )
 
         # Preload availability overrides and university-wide occupancy
         unavail_faculty = set(
@@ -200,14 +258,14 @@ class TimetableGenerator:
             ).values_list("classroom_id", "day_of_week", "time_slot_id")
         )
 
-        # Existing university-wide bookings for the same academic_session
+        # Existing university-wide bookings for latest active timetables of OTHER programmes/semesters
+        other_tt_ids = get_active_cross_timetable_ids(
+            self.academic_session,
+            exclude_programme_id=self.programme.id,
+            exclude_semester=self.semester,
+        )
         existing_entries = TimetableEntry.objects.select_related("time_slot").filter(
-            timetable__academic_session=self.academic_session,
-            timetable__status__in=[
-                Timetable.STATUS_PUBLISHED,
-                Timetable.STATUS_REVIEWED,
-                Timetable.STATUS_GENERATED,
-            ],
+            timetable_id__in=other_tt_ids,
         )
         busy_faculty: set[tuple] = set()
         busy_rooms: set[tuple] = set()
@@ -244,7 +302,202 @@ class TimetableGenerator:
         )
 
         entries_to_create: list[TimetableEntry] = []
+        placed_units: list[dict] = []
         unscheduled: list[dict] = []
+
+        def commit_unit(task_obj: SchedulingTask, unit_slots: list[TimeSlot], room_obj: Classroom) -> dict:
+            primary_m = task_obj.mappings[0]
+            unit_sec_bases = [(um.section_id, um.sub_section_name or "") for um in task_obj.mappings]
+            is_prac = len(unit_slots) > 1 or task_obj.session_type == TimetableEntry.SESSION_PRACTICAL
+            group_uuid = uuid.uuid4() if is_prac else None
+            unit_entries: list[TimetableEntry] = []
+            day_val = unit_slots[0].day_of_week
+
+            for s_obj in unit_slots:
+                for um, sb in zip(task_obj.mappings, unit_sec_bases):
+                    entry = TimetableEntry(
+                        timetable=timetable,
+                        section=um.section,
+                        subject=um.subject,
+                        faculty=um.faculty,
+                        faculty_mapping=um,
+                        classroom=room_obj,
+                        time_slot=s_obj,
+                        session_type=task_obj.session_type,
+                        is_practical_block=is_prac,
+                        block_group_id=group_uuid,
+                        combined_group=task_obj.combined_group,
+                        sub_section_name=um.sub_section_name,
+                    )
+                    entries_to_create.append(entry)
+                    unit_entries.append(entry)
+                    busy_section.add((*sb, s_obj.day_of_week, s_obj.start_time, s_obj.end_time))
+                busy_faculty.add((primary_m.faculty_id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time))
+                busy_rooms.add((room_obj.id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time))
+
+            for um in task_obj.mappings:
+                section_daily_count[(um.section_id, day_val)] += len(unit_slots)
+                if not is_prac:
+                    section_subject_days[(um.section_id, primary_m.subject_id)].add(day_val)
+            faculty_daily_count[(primary_m.faculty_id, day_val)] += len(unit_slots)
+
+            unit = {
+                "task": task_obj,
+                "slots": unit_slots,
+                "room": room_obj,
+                "entries": unit_entries,
+                "sec_bases": unit_sec_bases,
+            }
+            placed_units.append(unit)
+            return unit
+
+        def uncommit_unit(unit: dict) -> None:
+            task_obj: SchedulingTask = unit["task"]
+            primary_m = task_obj.mappings[0]
+            day_val = unit["slots"][0].day_of_week
+            for entry in unit["entries"]:
+                if entry in entries_to_create:
+                    entries_to_create.remove(entry)
+            for s_obj in unit["slots"]:
+                for sb in unit["sec_bases"]:
+                    busy_section.discard((*sb, s_obj.day_of_week, s_obj.start_time, s_obj.end_time))
+                busy_faculty.discard((primary_m.faculty_id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time))
+                busy_rooms.discard((unit["room"].id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time))
+            for um in task_obj.mappings:
+                section_daily_count[(um.section_id, day_val)] = max(
+                    0, section_daily_count[(um.section_id, day_val)] - len(unit["slots"])
+                )
+            faculty_daily_count[(primary_m.faculty_id, day_val)] = max(
+                0, faculty_daily_count[(primary_m.faculty_id, day_val)] - len(unit["slots"])
+            )
+            if unit in placed_units:
+                placed_units.remove(unit)
+
+        def find_free_placement(task_obj: SchedulingTask, candidate_slot_groups: list[list[TimeSlot]]):
+            pm = task_obj.mappings[0]
+            s_bases = [(um.section_id, um.sub_section_name or "") for um in task_obj.mappings]
+            req_lab = task_obj.session_type == TimetableEntry.SESSION_PRACTICAL and task_obj.requires_lab
+            rooms_for_task = [
+                r for r in classrooms if is_room_suitable(r, task_obj.required_capacity, req_lab)
+            ]
+            for grp in candidate_slot_groups:
+                d = grp[0].day_of_week
+                if (
+                    any(section_daily_count[(um.section_id, d)] + len(grp) > max_sec_daily for um in task_obj.mappings)
+                    or faculty_daily_count[(pm.faculty_id, d)] + len(grp) > max_fac_daily
+                ):
+                    continue
+                if not all(
+                    is_faculty_available(pm.faculty_id, s_obj, unavail_faculty)
+                    and (pm.faculty_id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time) not in busy_faculty
+                    and all((*sb, s_obj.day_of_week, s_obj.start_time, s_obj.end_time) not in busy_section for sb in s_bases)
+                    for s_obj in grp
+                ):
+                    continue
+                for r_obj in rooms_for_task:
+                    if all(
+                        is_room_available(r_obj.id, s_obj, unavail_rooms)
+                        and (r_obj.id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time) not in busy_rooms
+                        for s_obj in grp
+                    ):
+                        return grp, r_obj
+            return None
+
+        def try_swap_repair(task_obj: SchedulingTask, candidate_slot_groups: list[list[TimeSlot]]) -> bool:
+            pm = task_obj.mappings[0]
+            s_bases = [(um.section_id, um.sub_section_name or "") for um in task_obj.mappings]
+            req_lab = task_obj.session_type == TimetableEntry.SESSION_PRACTICAL and task_obj.requires_lab
+            rooms_for_task = [
+                r for r in classrooms if is_room_suitable(r, task_obj.required_capacity, req_lab)
+            ]
+
+            for grp in candidate_slot_groups:
+                d = grp[0].day_of_week
+                if faculty_daily_count[(pm.faculty_id, d)] + len(grp) > max_fac_daily:
+                    continue
+                if not all(
+                    is_faculty_available(pm.faculty_id, s_obj, unavail_faculty)
+                    and (pm.faculty_id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time) not in busy_faculty
+                    for s_obj in grp
+                ):
+                    continue
+                free_room = None
+                for r_obj in rooms_for_task:
+                    if all(
+                        is_room_available(r_obj.id, s_obj, unavail_rooms)
+                        and (r_obj.id, s_obj.day_of_week, s_obj.start_time, s_obj.end_time) not in busy_rooms
+                        for s_obj in grp
+                    ):
+                        free_room = r_obj
+                        break
+                if not free_room:
+                    continue
+
+                grp_keys = {
+                    (*sb, s_obj.day_of_week, s_obj.start_time, s_obj.end_time)
+                    for sb in s_bases
+                    for s_obj in grp
+                }
+                blockers = [
+                    u
+                    for u in placed_units
+                    if any(
+                        (*sb, s_obj.day_of_week, s_obj.start_time, s_obj.end_time) in grp_keys
+                        for sb in u["sec_bases"]
+                        for s_obj in u["slots"]
+                    )
+                ]
+                if not blockers or len(blockers) > 2:
+                    continue
+
+                # Temporarily uncommit blockers and try relocating each to another free slot
+                for b in blockers:
+                    uncommit_unit(b)
+
+                relocated: list[tuple[dict, list[TimeSlot], Classroom]] = []
+                ok = True
+                for b in blockers:
+                    bt = b["task"]
+                    if len(b["slots"]) > 1:
+                        alt_groups = sorted(
+                            consec_blocks,
+                            key=lambda blk: (
+                                max(section_daily_count[(um.section_id, blk[0].day_of_week)] for um in bt.mappings),
+                                blk[0].day_of_week,
+                                blk[0].slot_number,
+                            ),
+                        )
+                    else:
+                        alt_groups = [
+                            [s_obj]
+                            for s_obj in sorted(
+                                teaching_slots,
+                                key=lambda s_obj: (
+                                    max(section_daily_count[(um.section_id, s_obj.day_of_week)] for um in bt.mappings),
+                                    s_obj.day_of_week,
+                                    s_obj.slot_number,
+                                ),
+                            )
+                        ]
+                    alt = find_free_placement(bt, alt_groups)
+                    if not alt:
+                        ok = False
+                        break
+                    alt_grp, alt_room = alt
+                    new_b = commit_unit(bt, alt_grp, alt_room)
+                    relocated.append((new_b, alt_grp, alt_room))
+
+                if ok and find_free_placement(task_obj, [grp]):
+                    commit_unit(task_obj, grp, free_room)
+                    return True
+
+                # Rollback relocated blockers and restore originals
+                for new_b, _, _ in relocated:
+                    uncommit_unit(new_b)
+                for b in blockers:
+                    commit_unit(b["task"], b["slots"], b["room"])
+
+            return False
 
         # 1. Schedule practical blocks first
         consec_blocks = find_consecutive_slot_pairs(
@@ -254,16 +507,25 @@ class TimetableGenerator:
         )
         for task in practical_tasks:
             placed = False
-            m = task.mapping
-            sec_key_base = (m.section_id, m.sub_section_name or "")
+            m = task.mappings[0]
+            sec_bases = [(um.section_id, um.sub_section_name or "") for um in task.mappings]
             suitable_rooms = [
                 r for r in classrooms if is_room_suitable(r, task.required_capacity, task.requires_lab)
             ]
 
-            for block in consec_blocks:
+            ordered_blocks = sorted(
+                consec_blocks,
+                key=lambda blk: (
+                    max(section_daily_count[(um.section_id, blk[0].day_of_week)] for um in task.mappings),
+                    blk[0].day_of_week,
+                    blk[0].slot_number,
+                ),
+            )
+
+            for block in ordered_blocks:
                 day = block[0].day_of_week
                 if (
-                    section_daily_count[(m.section_id, day)] + len(block) > max_sec_daily
+                    any(section_daily_count[(um.section_id, day)] + len(block) > max_sec_daily for um in task.mappings)
                     or faculty_daily_count[(m.faculty_id, day)] + len(block) > max_fac_daily
                 ):
                     continue
@@ -271,7 +533,7 @@ class TimetableGenerator:
                 if not all(
                     is_faculty_available(m.faculty_id, s, unavail_faculty)
                     and (m.faculty_id, s.day_of_week, s.start_time, s.end_time) not in busy_faculty
-                    and (*sec_key_base, s.day_of_week, s.start_time, s.end_time) not in busy_section
+                    and all((*sb, s.day_of_week, s.start_time, s.end_time) not in busy_section for sb in sec_bases)
                     for s in block
                 ):
                     continue
@@ -287,35 +549,17 @@ class TimetableGenerator:
                         break
 
                 if chosen_room:
-                    group_uuid = uuid.uuid4()
-                    for s in block:
-                        entries_to_create.append(
-                            TimetableEntry(
-                                timetable=timetable,
-                                section=m.section,
-                                subject=m.subject,
-                                faculty=m.faculty,
-                                faculty_mapping=m,
-                                classroom=chosen_room,
-                                time_slot=s,
-                                session_type=task.session_type,
-                                is_practical_block=True,
-                                block_group_id=group_uuid,
-                                sub_section_name=m.sub_section_name,
-                            )
-                        )
-                        busy_faculty.add((m.faculty_id, s.day_of_week, s.start_time, s.end_time))
-                        busy_rooms.add((chosen_room.id, s.day_of_week, s.start_time, s.end_time))
-                        busy_section.add((*sec_key_base, s.day_of_week, s.start_time, s.end_time))
-                    section_daily_count[(m.section_id, day)] += len(block)
-                    faculty_daily_count[(m.faculty_id, day)] += len(block)
+                    commit_unit(task, block, chosen_room)
                     placed = True
                     break
 
             if not placed:
+                placed = try_swap_repair(task, ordered_blocks)
+
+            if not placed:
                 unscheduled.append(
                     {
-                        "section": m.section.section_name,
+                        "section": ", ".join(um.section.section_name for um in task.mappings),
                         "subject": m.subject.subject_code,
                         "faculty": m.faculty.name,
                         "type": task.session_type,
@@ -326,21 +570,26 @@ class TimetableGenerator:
         # 2. Schedule theory & tutorial periods (prefer days where subject isn't already scheduled)
         for task in single_tasks:
             placed = False
-            m = task.mapping
-            sec_key_base = (m.section_id, m.sub_section_name or "")
+            m = task.mappings[0]
+            sec_bases = [(um.section_id, um.sub_section_name or "") for um in task.mappings]
             suitable_rooms = [
                 r for r in classrooms if is_room_suitable(r, task.required_capacity, False)
             ]
-            used_days = section_subject_days[(m.section_id, m.subject_id)]
+            used_days = set().union(*(section_subject_days[(um.section_id, m.subject_id)] for um in task.mappings))
             ordered_slots = sorted(
                 teaching_slots,
-                key=lambda s: (1 if s.day_of_week in used_days else 0, s.day_of_week, s.slot_number),
+                key=lambda s: (
+                    1 if s.day_of_week in used_days else 0,
+                    max(section_daily_count[(um.section_id, s.day_of_week)] for um in task.mappings),
+                    s.day_of_week,
+                    s.slot_number,
+                ),
             )
 
             for s in ordered_slots:
                 day = s.day_of_week
                 if (
-                    section_daily_count[(m.section_id, day)] + 1 > max_sec_daily
+                    any(section_daily_count[(um.section_id, day)] + 1 > max_sec_daily for um in task.mappings)
                     or faculty_daily_count[(m.faculty_id, day)] + 1 > max_fac_daily
                 ):
                     continue
@@ -348,7 +597,7 @@ class TimetableGenerator:
                     continue
                 if (m.faculty_id, day, s.start_time, s.end_time) in busy_faculty:
                     continue
-                if (*sec_key_base, day, s.start_time, s.end_time) in busy_section:
+                if any((*sb, day, s.start_time, s.end_time) in busy_section for sb in sec_bases):
                     continue
 
                 chosen_room = None
@@ -361,33 +610,17 @@ class TimetableGenerator:
                         break
 
                 if chosen_room:
-                    entries_to_create.append(
-                        TimetableEntry(
-                            timetable=timetable,
-                            section=m.section,
-                            subject=m.subject,
-                            faculty=m.faculty,
-                            faculty_mapping=m,
-                            classroom=chosen_room,
-                            time_slot=s,
-                            session_type=task.session_type,
-                            is_practical_block=False,
-                            sub_section_name=m.sub_section_name,
-                        )
-                    )
-                    busy_faculty.add((m.faculty_id, day, s.start_time, s.end_time))
-                    busy_rooms.add((chosen_room.id, day, s.start_time, s.end_time))
-                    busy_section.add((*sec_key_base, day, s.start_time, s.end_time))
-                    section_daily_count[(m.section_id, day)] += 1
-                    faculty_daily_count[(m.faculty_id, day)] += 1
-                    used_days.add(day)
+                    commit_unit(task, [s], chosen_room)
                     placed = True
                     break
 
             if not placed:
+                placed = try_swap_repair(task, [[s] for s in ordered_slots])
+
+            if not placed:
                 unscheduled.append(
                     {
-                        "section": m.section.section_name,
+                        "section": ", ".join(um.section.section_name for um in task.mappings),
                         "subject": m.subject.subject_code,
                         "faculty": m.faculty.name,
                         "type": task.session_type,

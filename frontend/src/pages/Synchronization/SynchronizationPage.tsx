@@ -19,10 +19,30 @@ const SYNC_BUTTONS: { source: SyncSource; label: string }[] = [
   { source: 'all', label: 'Sync All APIs' },
 ];
 
+const SOURCE_LABELS: Record<string, string> = {
+  sections: 'Sections',
+  curriculum_scheme: 'Curriculum Scheme',
+  faculty_mappings: 'Faculty Mappings',
+};
+
+/** Keep only the most recent sync log per API source so each API appears once. */
+function latestBySource(logs: ApiSyncLog[]): ApiSyncLog[] {
+  const seen = new Map<string, ApiSyncLog>();
+  for (const log of logs) {
+    if (!seen.has(log.api_source)) {
+      seen.set(log.api_source, log);
+    }
+  }
+  const order = ['sections', 'curriculum_scheme', 'faculty_mappings'];
+  return Array.from(seen.values()).sort((a, b) => {
+    const ia = order.indexOf(a.api_source);
+    const ib = order.indexOf(b.api_source);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+}
+
 export function SynchronizationPage() {
   const [logs, setLogs] = useState<ApiSyncLog[]>([]);
-  const [page, setPage] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [syncingSource, setSyncingSource] = useState<SyncSource | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,15 +53,14 @@ export function SynchronizationPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchSyncLogs(page);
-      setLogs(res.results);
-      setTotalCount(res.count);
+      const res = await fetchSyncLogs(1);
+      setLogs(latestBySource(res.results));
     } catch (err) {
       setError(extractApiError(err).message);
     } finally {
       setLoading(false);
     }
-  }, [page]);
+  }, []);
 
   useEffect(() => {
     void loadLogs();
@@ -63,7 +82,15 @@ export function SynchronizationPage() {
   };
 
   const columns: Column<ApiSyncLog>[] = [
-    { key: 'source', header: 'API Source', render: (r) => <span className="font-medium text-slate-900">{r.api_source}</span> },
+    {
+      key: 'source',
+      header: 'API Source',
+      render: (r) => (
+        <span className="font-medium text-slate-900">
+          {SOURCE_LABELS[r.api_source] ?? r.api_source}
+        </span>
+      ),
+    },
     { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
     { key: 'fetched', header: 'Fetched', render: (r) => r.total_fetched.toLocaleString() },
     { key: 'created', header: 'Created', render: (r) => r.created_count.toLocaleString() },
@@ -72,7 +99,7 @@ export function SynchronizationPage() {
     { key: 'failed', header: 'Failed', render: (r) => r.failed_count },
     {
       key: 'started',
-      header: 'Started At',
+      header: 'Last Synced',
       render: (r) => <span className="text-xs text-slate-500">{new Date(r.started_at).toLocaleString()}</span>,
     },
     {
@@ -133,9 +160,8 @@ export function SynchronizationPage() {
         rows={logs}
         rowKey={(r) => r.id}
         loading={loading}
-        page={page}
-        totalCount={totalCount}
-        onPageChange={setPage}
+        emptyTitle="No synchronization runs yet"
+        emptyDescription="Click a sync button above to fetch data from the university APIs."
       />
 
       <Modal

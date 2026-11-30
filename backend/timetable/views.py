@@ -19,6 +19,7 @@ from master.permissions import (
     IsReviewerOrAdmin,
     IsTimetableManagerOrAdmin,
 )
+from master.views import LargeResultsSetPagination
 from scheduler.services import generate_timetable_for_scope
 from scheduler.validators import validate_timetable
 from timetable.serializers import (
@@ -38,7 +39,7 @@ class TimetableViewSet(viewsets.ModelViewSet):
         "configuration",
     ).all()
     serializer_class = TimetableSerializer
-    filterset_fields = ["academic_session", "programme", "semester", "status", "is_valid"]
+    filterset_fields = ["academic_session", "programme", "programme__school", "semester", "status", "is_valid"]
     search_fields = ["programme__name", "semester"]
 
     def get_permissions(self):
@@ -229,6 +230,7 @@ class TimetableEntryViewSet(viewsets.ModelViewSet):
     """Query and manage individual scheduled TimetableEntry records."""
 
     permission_classes = [IsManagerOrReadOnly]
+    pagination_class = LargeResultsSetPagination
 
     queryset = TimetableEntry.objects.select_related(
         "timetable",

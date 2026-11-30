@@ -18,11 +18,14 @@ interface ClassroomFormValues {
   building: string;
   room_type: Classroom['room_type'];
   capacity: number;
+  computer_count: string | number;
+  has_ac: boolean;
   is_active: boolean;
 }
 
 export function ClassroomsPage() {
   const [rows, setRows] = useState<Classroom[]>([]);
+  const [roomTypeFilter, setRoomTypeFilter] = useState<string>('');
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -30,21 +33,27 @@ export function ClassroomsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Classroom | null>(null);
 
-  const { register, handleSubmit, reset } = useForm<ClassroomFormValues>({
+  const { register, handleSubmit, reset, watch } = useForm<ClassroomFormValues>({
     defaultValues: {
       name: '',
       building: '',
       room_type: 'classroom',
       capacity: 60,
+      computer_count: '',
+      has_ac: false,
       is_active: true,
     },
   });
+  const selectedRoomType = watch('room_type');
 
   const loadRooms = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchClassrooms({ page });
+      const res = await fetchClassrooms({
+        page,
+        room_type: roomTypeFilter || undefined,
+      });
       setRows(res.results);
       setTotalCount(res.count);
     } catch (err) {
@@ -52,7 +61,7 @@ export function ClassroomsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page]);
+  }, [page, roomTypeFilter]);
 
   useEffect(() => {
     void loadRooms();
@@ -60,7 +69,15 @@ export function ClassroomsPage() {
 
   const openCreate = () => {
     setEditing(null);
-    reset({ name: '', building: '', room_type: 'classroom', capacity: 60, is_active: true });
+    reset({
+      name: '',
+      building: '',
+      room_type: 'classroom',
+      capacity: 60,
+      computer_count: '',
+      has_ac: false,
+      is_active: true,
+    });
     setModalOpen(true);
   };
 
@@ -71,6 +88,8 @@ export function ClassroomsPage() {
       building: room.building,
       room_type: room.room_type,
       capacity: room.capacity,
+      computer_count: room.computer_count ?? '',
+      has_ac: room.has_ac,
       is_active: room.is_active,
     });
     setModalOpen(true);
@@ -79,7 +98,15 @@ export function ClassroomsPage() {
   const onSubmit = async (values: ClassroomFormValues) => {
     setError(null);
     try {
-      const payload = { ...values, capacity: Number(values.capacity), equipment: [] };
+      const payload = {
+        ...values,
+        capacity: Number(values.capacity),
+        computer_count:
+          values.room_type === 'laboratory' && values.computer_count !== ''
+            ? Number(values.computer_count)
+            : null,
+        equipment: [],
+      };
       if (editing) {
         await updateClassroom(editing.id, payload);
       } else {
@@ -106,7 +133,27 @@ export function ClassroomsPage() {
     { key: 'name', header: 'Room / Lab', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
     { key: 'building', header: 'Building', render: (r) => r.building || '—' },
     { key: 'type', header: 'Type', render: (r) => r.room_type_display },
-    { key: 'capacity', header: 'Capacity', render: (r) => r.capacity },
+    {
+      key: 'capacity',
+      header: 'Capacity',
+      render: (r) =>
+        r.room_type === 'laboratory' && r.computer_count != null
+          ? `${r.capacity} (${r.computer_count} PCs)`
+          : r.capacity,
+    },
+    {
+      key: 'ac',
+      header: 'AC Status',
+      render: (r) => (
+        <span
+          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${
+            r.has_ac ? 'bg-sky-50 text-sky-700' : 'bg-slate-100 text-slate-600'
+          }`}
+        >
+          {r.has_ac ? 'AC' : 'Non-AC'}
+        </span>
+      ),
+    },
     { key: 'active', header: 'Status', render: (r) => (r.is_active ? 'Active' : 'Inactive') },
     {
       key: 'actions',
@@ -133,14 +180,30 @@ export function ClassroomsPage() {
             Manage internal classrooms and laboratories used by the timetable scheduler.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-        >
-          <Plus className="h-4 w-4" />
-          Add Room
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={roomTypeFilter}
+            onChange={(e) => {
+              setRoomTypeFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+          >
+            <option value="">All Types</option>
+            <option value="classroom">Classroom</option>
+            <option value="laboratory">Laboratory</option>
+            <option value="seminar_hall">Seminar Hall</option>
+            <option value="auditorium">Auditorium</option>
+          </select>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+          >
+            <Plus className="h-4 w-4" />
+            Add Room
+          </button>
+        </div>
       </div>
 
       {error && <ErrorBanner message={error} onRetry={loadRooms} />}
@@ -201,10 +264,28 @@ export function ClassroomsPage() {
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
-            <label className="flex items-center gap-2 pt-6 text-sm text-slate-700">
-              <input type="checkbox" {...register('is_active')} className="rounded border-slate-300" />
-              Active for scheduling
-            </label>
+            {selectedRoomType === 'laboratory' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700">No. of Computers</label>
+                <input
+                  type="number"
+                  min={0}
+                  {...register('computer_count', { min: 0 })}
+                  placeholder="e.g. 30"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+            <div className="flex flex-col gap-2 pt-5">
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input type="checkbox" {...register('has_ac')} className="rounded border-slate-300" />
+                AC Available (Air Conditioned)
+              </label>
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input type="checkbox" {...register('is_active')} className="rounded border-slate-300" />
+                Active for scheduling
+              </label>
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button

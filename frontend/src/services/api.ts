@@ -33,6 +33,10 @@ export function extractApiError(error: unknown): NormalizedApiError {
     const detailMessage =
       typeof data === 'object' && data !== null && 'detail' in data && data.detail
         ? String(data.detail)
+        : typeof data === 'object' && data !== null
+        ? Object.entries(data)
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+            .join(' | ') || axiosErr.message
         : axiosErr.message;
     return {
       message: detailMessage || 'Network or server error occurred.',

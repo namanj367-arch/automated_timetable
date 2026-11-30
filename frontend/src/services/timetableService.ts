@@ -70,3 +70,7 @@ export async function fetchTimetableEntries(
   return data;
 }
 
+export async function deleteTimetable(id: number): Promise<void> {
+  await apiClient.delete(`/timetable/timetables/${id}/`);
+}
+
