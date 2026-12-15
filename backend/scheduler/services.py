@@ -128,10 +128,11 @@ def initialize_subject_requirements(
     reset_existing: bool = False,
 ) -> list[SubjectRequirement]:
     """Create missing SubjectRequirement records (or reset existing ones) from FacultyMapping subjects."""
+    session = AcademicSession.objects.get(pk=academic_session_id)
     mappings = (
         FacultyMapping.objects.select_related("subject")
         .filter(
-            academic_session_id=academic_session_id,
+            academic_session__name__iexact=session.name,
             section__programme_id=programme_id,
             section__semester=semester,
         )

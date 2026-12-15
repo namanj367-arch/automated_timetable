@@ -457,6 +457,34 @@ class CombinedClassGroupSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class SectionRoomAssignmentSerializer(serializers.ModelSerializer):
+    session_name = serializers.CharField(source="academic_session.name", read_only=True)
+    section_name = serializers.CharField(source="section.section_name", read_only=True)
+    preferred_classroom_name = serializers.CharField(
+        source="preferred_classroom.name", read_only=True, default=None
+    )
+    preferred_lab_name = serializers.CharField(
+        source="preferred_lab.name", read_only=True, default=None
+    )
+
+    class Meta:
+        from .models import SectionRoomAssignment
+
+        model = SectionRoomAssignment
+        fields = [
+            "id",
+            "academic_session",
+            "session_name",
+            "section",
+            "section_name",
+            "preferred_classroom",
+            "preferred_classroom_name",
+            "preferred_lab",
+            "preferred_lab_name",
+            "updated_at",
+        ]
+
+
 class ApiSyncLogSerializer(serializers.ModelSerializer):
     class Meta:
         model = ApiSyncLog

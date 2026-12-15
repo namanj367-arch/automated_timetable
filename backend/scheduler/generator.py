@@ -17,6 +17,7 @@ from master.models import (
     Programme,
     RoomAvailability,
     Section,
+    SectionRoomAssignment,
     SubjectRequirement,
     TimeSlot,
     Timetable,
@@ -92,7 +93,7 @@ class TimetableGenerator:
         mappings = list(
             FacultyMapping.objects.select_related("faculty", "subject", "section")
             .filter(
-                academic_session=self.academic_session,
+                academic_session__name__iexact=self.academic_session.name,
                 section__in=sections,
             )
             .order_by("section__section_name", "subject__subject_code")
@@ -125,6 +126,15 @@ class TimetableGenerator:
             run.completed_at = timezone.now()
             run.save()
             raise ValueError(run.report["error"])
+
+        classroom_by_id = {c.id: c for c in classrooms}
+        section_room_map: dict[int, tuple[int | None, int | None]] = {
+            a.section_id: (a.preferred_classroom_id, a.preferred_lab_id)
+            for a in SectionRoomAssignment.objects.filter(
+                academic_session__name__iexact=self.academic_session.name,
+                section__in=sections,
+            )
+        }
 
         # Load SubjectRequirements indexed by subject_id
         req_map: dict[int, SubjectRequirement] = {
@@ -373,13 +383,35 @@ class TimetableGenerator:
             if unit in placed_units:
                 placed_units.remove(unit)
 
+        def get_rooms_for_task(task_obj: SchedulingTask, req_lab: bool) -> list[Classroom]:
+            suitable = [
+                r for r in classrooms if is_room_suitable(r, task_obj.required_capacity, req_lab)
+            ]
+            preferred_ids: list[int] = []
+            for um in task_obj.mappings:
+                pref_cls_id, pref_lab_id = section_room_map.get(um.section_id, (None, None))
+                pref_id = pref_lab_id if req_lab else pref_cls_id
+                if pref_id and pref_id not in preferred_ids:
+                    preferred_ids.append(pref_id)
+
+            prioritized: list[Classroom] = []
+            for pid in preferred_ids:
+                r_obj = classroom_by_id.get(pid)
+                if not r_obj:
+                    continue
+                if r_obj in suitable or (
+                    len(task_obj.mappings) == 1
+                    and (not req_lab or r_obj.room_type == Classroom.ROOM_LABORATORY)
+                ):
+                    prioritized.append(r_obj)
+
+            return prioritized + [r for r in suitable if r not in prioritized]
+
         def find_free_placement(task_obj: SchedulingTask, candidate_slot_groups: list[list[TimeSlot]]):
             pm = task_obj.mappings[0]
             s_bases = [(um.section_id, um.sub_section_name or "") for um in task_obj.mappings]
             req_lab = task_obj.session_type == TimetableEntry.SESSION_PRACTICAL and task_obj.requires_lab
-            rooms_for_task = [
-                r for r in classrooms if is_room_suitable(r, task_obj.required_capacity, req_lab)
-            ]
+            rooms_for_task = get_rooms_for_task(task_obj, req_lab)
             for grp in candidate_slot_groups:
                 d = grp[0].day_of_week
                 if (
@@ -407,9 +439,7 @@ class TimetableGenerator:
             pm = task_obj.mappings[0]
             s_bases = [(um.section_id, um.sub_section_name or "") for um in task_obj.mappings]
             req_lab = task_obj.session_type == TimetableEntry.SESSION_PRACTICAL and task_obj.requires_lab
-            rooms_for_task = [
-                r for r in classrooms if is_room_suitable(r, task_obj.required_capacity, req_lab)
-            ]
+            rooms_for_task = get_rooms_for_task(task_obj, req_lab)
 
             for grp in candidate_slot_groups:
                 d = grp[0].day_of_week
@@ -509,9 +539,7 @@ class TimetableGenerator:
             placed = False
             m = task.mappings[0]
             sec_bases = [(um.section_id, um.sub_section_name or "") for um in task.mappings]
-            suitable_rooms = [
-                r for r in classrooms if is_room_suitable(r, task.required_capacity, task.requires_lab)
-            ]
+            suitable_rooms = get_rooms_for_task(task, task.requires_lab)
 
             ordered_blocks = sorted(
                 consec_blocks,
@@ -572,9 +600,7 @@ class TimetableGenerator:
             placed = False
             m = task.mappings[0]
             sec_bases = [(um.section_id, um.sub_section_name or "") for um in task.mappings]
-            suitable_rooms = [
-                r for r in classrooms if is_room_suitable(r, task.required_capacity, False)
-            ]
+            suitable_rooms = get_rooms_for_task(task, False)
             used_days = set().union(*(section_subject_days[(um.section_id, m.subject_id)] for um in task.mappings))
             ordered_slots = sorted(
                 teaching_slots,

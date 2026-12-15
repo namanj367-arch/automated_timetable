@@ -1,7 +1,7 @@
 """DRF views for timetable generation, clash detection, review, versioning, and publication."""
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -9,6 +9,14 @@ from rest_framework.permissions import IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
 from master.models import (
+    Classroom,
+    Faculty,
+    FacultyAvailability,
+    FacultyMapping,
+    RoomAvailability,
+    Section,
+    Subject,
+    TimeSlot,
     Timetable,
     TimetableChangeLog,
     TimetableEntry,
@@ -20,6 +28,7 @@ from master.permissions import (
     IsTimetableManagerOrAdmin,
 )
 from master.views import LargeResultsSetPagination
+from scheduler.constraints import get_active_cross_timetable_ids
 from scheduler.services import generate_timetable_for_scope
 from scheduler.validators import validate_timetable
 from timetable.serializers import (
@@ -225,6 +234,106 @@ class TimetableViewSet(viewsets.ModelViewSet):
         runs = TimetableGenerationRunSerializer(timetable.generation_runs.all(), many=True).data
         return Response({"change_logs": logs, "generation_runs": runs})
 
+    @action(detail=True, methods=["get"], url_path="slot-options")
+    def slot_options(self, request, pk=None):
+        """Return subjects, free faculty, and free classrooms for a given TimeSlot + Section."""
+        timetable = self.get_object()
+        slot_id = request.query_params.get("time_slot")
+        section_id = request.query_params.get("section")
+        if not slot_id or not section_id:
+            return Response(
+                {"detail": "time_slot and section query params are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        slot = TimeSlot.objects.get(pk=int(slot_id))
+        section = Section.objects.get(pk=int(section_id))
+
+        other_tt_ids = get_active_cross_timetable_ids(
+            timetable.academic_session,
+            exclude_programme_id=timetable.programme_id,
+            exclude_semester=timetable.semester,
+        )
+        active_tt_ids = [timetable.id, *other_tt_ids]
+
+        busy_entries = TimetableEntry.objects.filter(
+            timetable_id__in=active_tt_ids,
+            time_slot__day_of_week=slot.day_of_week,
+            time_slot__start_time__lt=slot.end_time,
+            time_slot__end_time__gt=slot.start_time,
+        )
+        busy_faculty_ids = set(busy_entries.values_list("faculty_id", flat=True))
+        busy_room_ids = set(busy_entries.values_list("classroom_id", flat=True))
+
+        unavail_fac_ids = set(
+            FacultyAvailability.objects.filter(
+                academic_session=timetable.academic_session,
+                day_of_week=slot.day_of_week,
+                is_available=False,
+            )
+            .filter(Q(time_slot__isnull=True) | Q(time_slot_id=slot.id))
+            .values_list("faculty_id", flat=True)
+        )
+        unavail_room_ids = set(
+            RoomAvailability.objects.filter(
+                academic_session=timetable.academic_session,
+                day_of_week=slot.day_of_week,
+                is_available=False,
+            )
+            .filter(Q(time_slot__isnull=True) | Q(time_slot_id=slot.id))
+            .values_list("classroom_id", flat=True)
+        )
+
+        excluded_fac = busy_faculty_ids | unavail_fac_ids
+        excluded_rooms = busy_room_ids | unavail_room_ids
+
+        # Mapped subjects for this section (case-insensitive session match)
+        mappings = (
+            FacultyMapping.objects.select_related("subject", "faculty")
+            .filter(
+                section=section,
+                academic_session__name__iexact=timetable.academic_session.name,
+            )
+            .order_by("subject__subject_code")
+        )
+        subjects = []
+        seen_subj_ids = set()
+        for m in mappings:
+            if m.subject_id not in seen_subj_ids:
+                seen_subj_ids.add(m.subject_id)
+                subjects.append(
+                    {
+                        "id": m.subject_id,
+                        "subject_code": m.subject.subject_code,
+                        "subject_name": m.subject.subject_name,
+                        "subject_type": m.subject.subject_type,
+                        "mapped_faculty_id": m.faculty_id,
+                        "mapped_faculty_name": m.faculty.name,
+                        "mapped_faculty_is_free": m.faculty_id not in excluded_fac,
+                    }
+                )
+
+        free_faculty = list(
+            Faculty.objects.exclude(id__in=excluded_fac)
+            .order_by("name")
+            .values("id", "name", "kind")
+        )
+        free_classrooms = list(
+            Classroom.objects.filter(is_active=True, capacity__gte=section.student_count)
+            .exclude(id__in=excluded_rooms)
+            .order_by("capacity", "name")
+            .values("id", "name", "room_type", "capacity")
+        )
+
+        return Response(
+            {
+                "subjects": subjects,
+                "free_faculty": free_faculty,
+                "free_classrooms": free_classrooms,
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 class TimetableEntryViewSet(viewsets.ModelViewSet):
     """Query and manage individual scheduled TimetableEntry records."""
@@ -252,6 +361,61 @@ class TimetableEntryViewSet(viewsets.ModelViewSet):
         "session_type",
     ]
     ordering_fields = ["time_slot__day_of_week", "time_slot__slot_number"]
+
+    def create(self, request, *args, **kwargs):
+        data = request.data.copy()
+        custom_subject = str(data.pop("custom_subject", "") or "").strip()
+        if custom_subject and not data.get("subject"):
+            subj = Subject.objects.filter(source="manual", subject_name__iexact=custom_subject).first()
+            if subj is None:
+                next_ext_id = (
+                    Subject.objects.filter(source="manual").aggregate(m=Max("external_id"))["m"] or 0
+                ) + 1
+                code = custom_subject.upper()[:30]
+                subj = Subject.objects.create(
+                    source="manual",
+                    external_id=next_ext_id,
+                    subject_code=code,
+                    subject_name=custom_subject,
+                    subject_type="Manual",
+                )
+            data["subject"] = subj.id
+
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def perform_create(self, serializer):
+        entry = serializer.save()
+        validate_timetable(entry.timetable)
+        user = self.request.user if self.request.user and self.request.user.is_authenticated else None
+        TimetableChangeLog.objects.create(
+            timetable=entry.timetable,
+            action="manual_edit",
+            actor=user,
+            description=(
+                f"Assigned {entry.subject.subject_code} ({entry.faculty.name}) to "
+                f"Section {entry.section.section_name} at {entry.time_slot} in {entry.classroom.name}."
+            ),
+        )
+
+    def perform_destroy(self, instance):
+        tt = instance.timetable
+        desc = (
+            f"Removed {instance.subject.subject_code} ({instance.faculty.name}) from "
+            f"Section {instance.section.section_name} at {instance.time_slot}."
+        )
+        instance.delete()
+        validate_timetable(tt)
+        user = self.request.user if self.request.user and self.request.user.is_authenticated else None
+        TimetableChangeLog.objects.create(
+            timetable=tt,
+            action="manual_edit",
+            actor=user,
+            description=desc,
+        )
 
 
 class TimetableGenerationRunViewSet(viewsets.ReadOnlyModelViewSet):
