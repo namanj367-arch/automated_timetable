@@ -397,3 +397,18 @@ export interface CombinedClassCandidate {
   mappings: CombinedClassCandidateMapping[];
 }
 
+export interface SectionRoomScopeItem {
+  assignment_id: number | null;
+  academic_session: number;
+  section: number;
+  section_name: string;
+  programme_name: string;
+  branch_name: string;
+  semester: string;
+  student_count: number;
+  preferred_classroom: number | null;
+  preferred_classroom_name: string | null;
+  preferred_lab: number | null;
+  preferred_lab_name: string | null;
+}
+

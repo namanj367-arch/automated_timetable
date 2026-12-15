@@ -6,6 +6,7 @@ interface TimetableGridProps {
   entries: TimetableEntry[];
   dayFilter?: number | null;
   showSectionLabel?: boolean;
+  onEmptyCellClick?: (slot: TimeSlot) => void;
 }
 
 const DAY_SHORT: Record<number, string> = {
@@ -36,6 +37,7 @@ export function TimetableGrid({
   entries,
   dayFilter = null,
   showSectionLabel = false,
+  onEmptyCellClick,
 }: TimetableGridProps) {
   if (entries.length === 0 && slots.length === 0) {
     return (
@@ -93,18 +95,18 @@ export function TimetableGrid({
     .filter((d) => dayFilter === null || d === dayFilter);
 
   return (
-    <div className="overflow-x-auto rounded-lg border-2 border-slate-800 bg-white shadow-sm">
-      <table className="min-w-full border-collapse text-slate-900">
+    <div className="overflow-x-auto rounded-lg border-2 border-slate-800 bg-white shadow-sm print:overflow-visible print:shadow-none print:break-inside-avoid">
+      <table className="min-w-full border-collapse text-slate-900 print:w-full print:table-fixed">
         <thead>
           <tr className="border-b-2 border-slate-800 bg-slate-50">
-            <th className="w-20 border-r-2 border-slate-800 px-3 py-2 text-center text-xs font-bold uppercase text-slate-700">
+            <th className="w-20 border-r-2 border-slate-800 px-3 py-2 text-center text-xs font-bold uppercase text-slate-700 print:w-14">
               Day
             </th>
             {colHeaders.map((col) => (
               <th
                 key={col.slot_number}
-                className={`min-w-[140px] border-r border-slate-400 last:border-r-0 px-2 py-2 text-center ${
-                  col.is_lunch_break ? 'min-w-[100px] bg-amber-50/60' : ''
+                className={`min-w-[140px] border-r border-slate-400 last:border-r-0 px-2 py-2 text-center print:min-w-0 ${
+                  col.is_lunch_break ? 'min-w-[100px] bg-amber-50/60 print:w-20' : ''
                 }`}
               >
                 <div className="text-base font-bold leading-tight text-slate-900">{col.label}</div>
@@ -159,26 +161,43 @@ export function TimetableGrid({
                 }
               }
 
+              const matchingSlot = slots.find(
+                (s) => s.day_of_week === day && s.slot_number === col.slot_number,
+              );
+
               cells.push(
                 <td
                   key={`${day}-${col.slot_number}`}
                   colSpan={span}
-                  className="h-24 border-r border-slate-400 last:border-r-0 p-2 align-middle"
+                  className="h-24 border-r border-slate-400 last:border-r-0 p-2 align-middle print:h-16 print:p-1"
                 >
                   {cellEntries.length === 0 ? (
-                    <div className="text-center text-xs text-slate-300">—</div>
+                    onEmptyCellClick && matchingSlot ? (
+                      <button
+                        type="button"
+                        onClick={() => onEmptyCellClick(matchingSlot)}
+                        className="group flex h-full min-h-[72px] w-full items-center justify-center rounded border border-dashed border-transparent text-xs text-slate-300 transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-600 print:border-0"
+                      >
+                        <span className="group-hover:hidden">—</span>
+                        <span className="hidden font-medium group-hover:inline print:hidden">
+                          + Assign
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="text-center text-xs text-slate-300">—</div>
+                    )
                   ) : (
                     <div className={cellEntries.length > 1 ? 'space-y-2' : 'h-full'}>
                       {cellEntries.map((entry) => (
                         <div
                           key={entry.id}
-                          className={`flex h-full min-h-[76px] flex-col justify-between ${
+                          className={`flex h-full min-h-[76px] flex-col justify-between print:min-h-[54px] ${
                             cellEntries.length > 1
                               ? 'rounded border border-slate-200 bg-slate-50/70 p-1.5'
                               : ''
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-700">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-700 print:text-[10px]">
                             <span>{entry.classroom_name}</span>
                             {showSectionLabel && (
                               <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
@@ -187,12 +206,12 @@ export function TimetableGrid({
                               </span>
                             )}
                           </div>
-                          <div className="my-1 text-center">
-                            <span className="text-xs font-bold leading-snug text-slate-900">
+                          <div className="my-1 text-center print:my-0.5">
+                            <span className="text-xs font-bold leading-snug text-slate-900 print:text-[10px] print:leading-tight">
                               {entry.subject_name} ({entry.subject_code})
                             </span>
                           </div>
-                          <div className="text-right text-[11px] font-medium text-slate-700">
+                          <div className="text-right text-[11px] font-medium text-slate-700 print:text-[10px]">
                             {entry.faculty_name}
                           </div>
                         </div>
@@ -205,8 +224,8 @@ export function TimetableGrid({
             }
 
             return (
-              <tr key={day} className="border-b border-slate-400 last:border-b-0">
-                <td className="border-r-2 border-slate-800 bg-slate-50/60 px-3 py-4 text-center text-xl font-bold text-slate-900">
+              <tr key={day} className="border-b border-slate-400 last:border-b-0 break-inside-avoid">
+                <td className="border-r-2 border-slate-800 bg-slate-50/60 px-3 py-4 text-center text-xl font-bold text-slate-900 print:px-2 print:py-2 print:text-base">
                   {DAY_SHORT[day] ?? `D${day}`}
                 </td>
                 {cells}

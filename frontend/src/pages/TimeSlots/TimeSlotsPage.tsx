@@ -7,6 +7,7 @@ import { LoadingState } from '../../components/common/LoadingState';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { extractApiError } from '../../services/api';
 import {
+  bulkSaveSectionRooms,
   createCombinedClass,
   createFacultyAvailability,
   createRoomAvailability,
@@ -23,6 +24,7 @@ import {
   fetchFacultyAvailabilities,
   fetchFilterOptions,
   fetchRoomAvailabilities,
+  fetchSectionRoomScope,
   fetchSubjectRequirements,
   fetchTimeSlots,
   generateTimeSlots,
@@ -40,12 +42,13 @@ import type {
   Faculty,
   FacultyAvailability,
   RoomAvailability,
+  SectionRoomScopeItem,
   SubjectRequirement,
   TimeSlot,
   TimetableConfiguration,
 } from '../../types/api';
 
-type SubTab = 'slots' | 'requirements' | 'combined' | 'availability';
+type SubTab = 'slots' | 'requirements' | 'combined' | 'availability' | 'section-rooms';
 
 export function TimeSlotsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -72,6 +75,10 @@ export function TimeSlotsPage() {
   const [requirements, setRequirements] = useState<SubjectRequirement[]>([]);
   const [dirtyReqIds, setDirtyReqIds] = useState<Set<number>>(new Set());
   const [savingReqs, setSavingReqs] = useState(false);
+
+  const [sectionRooms, setSectionRooms] = useState<SectionRoomScopeItem[]>([]);
+  const [dirtySectionIds, setDirtySectionIds] = useState<Set<number>>(new Set());
+  const [savingSectionRooms, setSavingSectionRooms] = useState(false);
 
   const [facultyList, setFacultyList] = useState<Faculty[]>([]);
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
@@ -109,7 +116,7 @@ export function TimeSlotsPage() {
       fetchConfigurations(),
       fetchAcademicSessions(),
       fetchFaculty({ page: 1 }),
-      fetchClassrooms({ page: 1 }),
+      fetchClassrooms({ page: 1, page_size: 500 }),
     ])
       .then(([cfgRes, sessRes, facRes, roomRes]) => {
         setConfigs(cfgRes.results);
@@ -214,11 +221,31 @@ export function TimeSlotsPage() {
     }
   }, [combSessionId, combProgrammeId, combSemester]);
 
+  const loadSectionRooms = useCallback(async () => {
+    if (!reqSessionId || !reqProgrammeId || !reqSemester) {
+      setSectionRooms([]);
+      return;
+    }
+    try {
+      const res = await fetchSectionRoomScope({
+        academic_session: reqSessionId,
+        programme: reqProgrammeId,
+        semester: reqSemester,
+        branch: reqBranchId || undefined,
+      });
+      setSectionRooms(res.results);
+      setDirtySectionIds(new Set());
+    } catch (err) {
+      setError(extractApiError(err).message);
+    }
+  }, [reqSessionId, reqProgrammeId, reqBranchId, reqSemester]);
+
   useEffect(() => {
     if (subTab === 'requirements') void loadRequirements();
+    if (subTab === 'section-rooms') void loadSectionRooms();
     if (subTab === 'combined') void loadCombinedData();
     if (subTab === 'availability') void loadAvailabilities();
-  }, [subTab, loadRequirements, loadCombinedData, loadAvailabilities]);
+  }, [subTab, loadRequirements, loadSectionRooms, loadCombinedData, loadAvailabilities]);
 
   const activeConfig = configs.find((c) => String(c.id) === configId) || null;
 
@@ -475,6 +502,7 @@ export function TimeSlotsPage() {
             [
               ['slots', 'Time Slots Grid'],
               ['requirements', 'Subject Requirements'],
+              ['section-rooms', 'Section Rooms'],
               ['combined', 'Combined Classes'],
               ['availability', 'Faculty & Room Availability'],
             ] as [SubTab, string][]
@@ -1168,6 +1196,224 @@ export function TimeSlotsPage() {
               </ul>
             </div>
           </div>
+        </div>
+      )}
+
+      {subTab === 'section-rooms' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <select
+              value={reqSessionId}
+              onChange={(e) => {
+                setReqSessionId(e.target.value);
+                setReqProgrammeId('');
+                setReqBranchId('');
+                setReqSemester('');
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">Academic Session...</option>
+              {sessions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={reqProgrammeId}
+              onChange={(e) => {
+                setReqProgrammeId(e.target.value);
+                setReqBranchId('');
+                setReqSemester('');
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">Programme...</option>
+              {filterOpts.programmes.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={reqBranchId}
+              onChange={(e) => setReqBranchId(e.target.value)}
+              disabled={!reqProgrammeId}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
+            >
+              <option value="">All Branches</option>
+              {(filterOpts.branches || []).map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={reqSemester}
+              onChange={(e) => setReqSemester(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">Semester...</option>
+              {filterOpts.semesters.map((sem) => (
+                <option key={sem} value={sem}>
+                  {sem}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={async () => {
+                if (dirtySectionIds.size === 0) return;
+                setSavingSectionRooms(true);
+                setError(null);
+                setMessage(null);
+                try {
+                  const toSave = sectionRooms.filter((r) => dirtySectionIds.has(r.section));
+                  const res = await bulkSaveSectionRooms({
+                    assignments: toSave.map((r) => ({
+                      academic_session: r.academic_session,
+                      section: r.section,
+                      preferred_classroom: r.preferred_classroom,
+                      preferred_lab: r.preferred_lab,
+                    })),
+                  });
+                  setMessage(`Saved ${res.saved} and cleared ${res.cleared} section room assignment(s).`);
+                  await loadSectionRooms();
+                } catch (err) {
+                  setError(extractApiError(err).message);
+                } finally {
+                  setSavingSectionRooms(false);
+                }
+              }}
+              disabled={dirtySectionIds.size === 0 || savingSectionRooms}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              {savingSectionRooms
+                ? 'Saving...'
+                : dirtySectionIds.size > 0
+                  ? `Save Changes (${dirtySectionIds.size})`
+                  : 'Save Changes'}
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-4 py-2.5 text-xs text-indigo-800">
+            Assign a <strong>Home Classroom (Theory)</strong> and <strong>Home Lab (Practical)</strong> per section.
+            During timetable generation, the scheduler tries each section&apos;s assigned room first before falling back to other free suitable rooms.
+          </div>
+
+          {sectionRooms.length === 0 ? (
+            <EmptyState
+              title="No sections loaded"
+              description="Select an Academic Session, Programme, and Semester above to assign Home Classrooms and Home Labs."
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Section</th>
+                    <th className="px-4 py-3">Students</th>
+                    <th className="px-4 py-3">Home Classroom (Theory)</th>
+                    <th className="px-4 py-3">Home Lab (Practical)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sectionRooms.map((row) => {
+                    const theoryRooms = classrooms.filter(
+                      (c) => c.is_active && c.room_type === 'classroom',
+                    );
+                    const labRooms = classrooms.filter(
+                      (c) => c.is_active && c.room_type === 'laboratory',
+                    );
+                    const selectedTheory = theoryRooms.find((c) => c.id === row.preferred_classroom);
+                    const selectedLab = labRooms.find((c) => c.id === row.preferred_lab);
+                    const theoryTooSmall =
+                      selectedTheory && row.student_count > 0 && selectedTheory.capacity < row.student_count;
+                    const labTooSmall =
+                      selectedLab && row.student_count > 0 && selectedLab.capacity < row.student_count;
+
+                    return (
+                      <tr key={row.section} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{row.section_name}</div>
+                          {row.branch_name && (
+                            <div className="text-xs text-slate-500">{row.branch_name}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {row.student_count > 0 ? `${row.student_count} students` : '—'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-col gap-1">
+                            <select
+                              value={row.preferred_classroom ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : null;
+                                setSectionRooms((prev) =>
+                                  prev.map((item) =>
+                                    item.section === row.section
+                                      ? { ...item, preferred_classroom: val }
+                                      : item,
+                                  ),
+                                );
+                                setDirtySectionIds((prev) => new Set(prev).add(row.section));
+                              }}
+                              className="w-full min-w-[220px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="">Auto (Any free classroom)</option>
+                              {theoryRooms.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} (Cap: {c.capacity}
+                                  {c.has_ac ? ', AC' : ''})
+                                </option>
+                              ))}
+                            </select>
+                            {theoryTooSmall && (
+                              <span className="text-[11px] font-medium text-amber-600">
+                                Warning: Room capacity ({selectedTheory.capacity}) is below {row.student_count} students.
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-col gap-1">
+                            <select
+                              value={row.preferred_lab ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : null;
+                                setSectionRooms((prev) =>
+                                  prev.map((item) =>
+                                    item.section === row.section ? { ...item, preferred_lab: val } : item,
+                                  ),
+                                );
+                                setDirtySectionIds((prev) => new Set(prev).add(row.section));
+                              }}
+                              className="w-full min-w-[220px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="">Auto (Any free lab)</option>
+                              {labRooms.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} (Cap: {c.capacity}
+                                  {c.computer_count ? `, ${c.computer_count} PCs` : ''})
+                                </option>
+                              ))}
+                            </select>
+                            {labTooSmall && (
+                              <span className="text-[11px] font-medium text-amber-600">
+                                Warning: Lab capacity ({selectedLab.capacity}) is below {row.student_count} students.
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

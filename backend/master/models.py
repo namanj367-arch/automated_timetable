@@ -651,6 +651,47 @@ class CombinedClassGroup(TimestampedModel):
         return f"Combined: {self.subject.subject_code} - {self.faculty.name} ({self.semester})"
 
 
+class SectionRoomAssignment(TimestampedModel):
+    """Optional preferred home classroom (theory) and home lab (practical) per section and session."""
+
+    academic_session = models.ForeignKey(
+        AcademicSession,
+        on_delete=models.CASCADE,
+        related_name="section_room_assignments",
+    )
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.CASCADE,
+        related_name="room_assignments",
+    )
+    preferred_classroom = models.ForeignKey(
+        Classroom,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="preferred_for_theory_sections",
+    )
+    preferred_lab = models.ForeignKey(
+        Classroom,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="preferred_for_lab_sections",
+    )
+
+    class Meta:
+        ordering = ["section__section_name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["academic_session", "section"],
+                name="uniq_section_room_session_section",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.section.section_name} -> Theory: {self.preferred_classroom}, Lab: {self.preferred_lab}"
+
+
 class Timetable(TimestampedModel):
     """Versioned timetable for a Programme + Semester + AcademicSession."""
 

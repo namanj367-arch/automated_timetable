@@ -1,1 +1,14 @@
 @import "tailwindcss";
+
+@media print {
+  @page {
+    size: landscape;
+    margin: 6mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    background: #ffffff !important;
+  }
+}

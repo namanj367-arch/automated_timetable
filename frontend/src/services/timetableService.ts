@@ -74,3 +74,43 @@ export async function deleteTimetable(id: number): Promise<void> {
   await apiClient.delete(`/timetable/timetables/${id}/`);
 }
 
+export interface SlotOptionsResponse {
+  subjects: {
+    id: number;
+    subject_code: string;
+    subject_name: string;
+    subject_type: string;
+    mapped_faculty_id: number;
+    mapped_faculty_name: string;
+    mapped_faculty_is_free: boolean;
+  }[];
+  free_faculty: { id: number; name: string; kind: string }[];
+  free_classrooms: { id: number; name: string; room_type: string; capacity: number }[];
+}
+
+export async function fetchSlotOptions(
+  timetableId: number,
+  timeSlotId: number,
+  sectionId: number,
+): Promise<SlotOptionsResponse> {
+  const { data } = await apiClient.get<SlotOptionsResponse>(
+    `/timetable/timetables/${timetableId}/slot-options/`,
+    { params: { time_slot: timeSlotId, section: sectionId } },
+  );
+  return data;
+}
+
+export async function createTimetableEntry(payload: {
+  timetable: number;
+  section: number;
+  subject?: number;
+  custom_subject?: string;
+  faculty: number;
+  classroom: number;
+  time_slot: number;
+  session_type: 'theory' | 'practical' | 'tutorial';
+}): Promise<TimetableEntry> {
+  const { data } = await apiClient.post<TimetableEntry>('/timetable/entries/', payload);
+  return data;
+}
+

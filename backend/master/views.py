@@ -1,5 +1,6 @@
 """DRF views for master data queries, dependent filter options, and internal configuration."""
 
+from django.db import transaction
 from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -29,6 +30,7 @@ from .models import (
     RoomAvailability,
     School,
     Section,
+    SectionRoomAssignment,
     Subject,
     SubjectRequirement,
     TimeSlot,
@@ -54,6 +56,7 @@ from .serializers import (
     SchoolDetailSerializer,
     SchoolSerializer,
     SectionDetailSerializer,
+    SectionRoomAssignmentSerializer,
     SectionSerializer,
     SubjectDetailSerializer,
     SubjectRequirementSerializer,
@@ -189,10 +192,17 @@ class FacultyMappingViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet
     ]
 
 
+class ClassroomPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = "page_size"
+    max_page_size = 1000
+
+
 class ClassroomViewSet(viewsets.ModelViewSet):
     permission_classes = [IsManagerOrReadOnly]
     queryset = Classroom.objects.all()
     serializer_class = ClassroomSerializer
+    pagination_class = ClassroomPagination
     filterset_fields = ["room_type", "is_active", "building"]
     search_fields = ["name", "building"]
     ordering_fields = ["name", "capacity"]
@@ -448,7 +458,13 @@ class SubjectRequirementViewSet(viewsets.ModelViewSet):
             programme_id = self.request.query_params.get("programme")
             semester = self.request.query_params.get("semester")
             if session_id:
-                mapping_qs = mapping_qs.filter(academic_session_id=session_id)
+                session_name = (
+                    AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+                )
+                if session_name:
+                    mapping_qs = mapping_qs.filter(academic_session__name__iexact=session_name)
+                else:
+                    mapping_qs = mapping_qs.filter(academic_session_id=session_id)
             if programme_id:
                 mapping_qs = mapping_qs.filter(section__programme_id=programme_id)
             if semester:
@@ -542,7 +558,13 @@ class CombinedClassGroupViewSet(viewsets.ModelViewSet):
         programme_id = request.query_params.get("programme")
         semester = request.query_params.get("semester")
         if session_id:
-            qs = qs.filter(academic_session_id=session_id)
+            session_name = (
+                AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+            )
+            if session_name:
+                qs = qs.filter(academic_session__name__iexact=session_name)
+            else:
+                qs = qs.filter(academic_session_id=session_id)
         if programme_id:
             qs = qs.filter(section__programme_id=programme_id)
         if semester:
@@ -616,6 +638,128 @@ class CombinedClassGroupViewSet(viewsets.ModelViewSet):
         return Response({"count": len(results), "results": results})
 
 
+class SectionRoomAssignmentViewSet(viewsets.ModelViewSet):
+    """Manage preferred Home Classroom (theory) and Home Lab (practical) per section."""
+
+    permission_classes = [IsManagerOrReadOnly]
+    queryset = SectionRoomAssignment.objects.select_related(
+        "academic_session",
+        "section",
+        "section__programme",
+        "section__branch",
+        "preferred_classroom",
+        "preferred_lab",
+    ).all()
+    serializer_class = SectionRoomAssignmentSerializer
+    filterset_fields = ["academic_session", "section"]
+
+    @action(detail=False, methods=["get"], url_path="scope")
+    def scope(self, request):
+        """Return all active sections in scope merged with their saved room assignments."""
+        session_id = request.query_params.get("academic_session")
+        programme_id = request.query_params.get("programme")
+        branch_id = request.query_params.get("branch")
+        semester = request.query_params.get("semester")
+
+        if not session_id or not programme_id or not semester:
+            return Response({"count": 0, "results": []})
+
+        section_qs = Section.objects.select_related("academic_session", "programme", "branch").filter(
+            programme_id=programme_id,
+            semester=semester,
+        ).filter(Q(student_count__gt=0) | Q(faculty_mappings__isnull=False)).distinct()
+
+        session_name = (
+            AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+        )
+        if session_name:
+            section_qs = section_qs.filter(academic_session__name__iexact=session_name)
+        else:
+            section_qs = section_qs.filter(academic_session_id=session_id)
+
+        if branch_id:
+            section_qs = section_qs.filter(branch_id=branch_id)
+
+        sections = list(section_qs.order_by("branch__name", "section_name"))
+        section_ids = [s.id for s in sections]
+
+        assign_qs = SectionRoomAssignment.objects.select_related(
+            "preferred_classroom",
+            "preferred_lab",
+        ).filter(section_id__in=section_ids)
+        if session_name:
+            assign_qs = assign_qs.filter(academic_session__name__iexact=session_name)
+        else:
+            assign_qs = assign_qs.filter(academic_session_id=session_id)
+
+        assign_by_section = {a.section_id: a for a in assign_qs}
+
+        results = []
+        for sec in sections:
+            assign = assign_by_section.get(sec.id)
+            results.append(
+                {
+                    "assignment_id": assign.id if assign else None,
+                    "academic_session": sec.academic_session_id,
+                    "section": sec.id,
+                    "section_name": sec.section_name,
+                    "programme_name": sec.programme.name if sec.programme else "",
+                    "branch_name": sec.branch.name if sec.branch else "",
+                    "semester": sec.semester,
+                    "student_count": sec.student_count,
+                    "preferred_classroom": assign.preferred_classroom_id if assign else None,
+                    "preferred_classroom_name": assign.preferred_classroom.name if assign and assign.preferred_classroom else None,
+                    "preferred_lab": assign.preferred_lab_id if assign else None,
+                    "preferred_lab_name": assign.preferred_lab.name if assign and assign.preferred_lab else None,
+                }
+            )
+
+        return Response({"count": len(results), "results": results})
+
+    @action(detail=False, methods=["post"], url_path="bulk-save")
+    def bulk_save(self, request):
+        """Upsert or clear SectionRoomAssignment records for a list of sections."""
+        items = request.data.get("assignments", [])
+        if not isinstance(items, list):
+            return Response(
+                {"detail": "assignments must be a list."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        saved_count = 0
+        cleared_count = 0
+        with transaction.atomic():
+            for item in items:
+                sec_id = item.get("section")
+                if not sec_id:
+                    continue
+                sec = Section.objects.filter(pk=sec_id).first()
+                if not sec:
+                    continue
+                session_id = item.get("academic_session") or sec.academic_session_id
+                classroom_id = item.get("preferred_classroom") or None
+                lab_id = item.get("preferred_lab") or None
+
+                if not classroom_id and not lab_id:
+                    deleted, _ = SectionRoomAssignment.objects.filter(
+                        academic_session_id=session_id,
+                        section_id=sec_id,
+                    ).delete()
+                    cleared_count += deleted
+                else:
+                    SectionRoomAssignment.objects.update_or_create(
+                        academic_session_id=session_id,
+                        section_id=sec_id,
+                        defaults={
+                            "preferred_classroom_id": classroom_id,
+                            "preferred_lab_id": lab_id,
+                        },
+                    )
+                    saved_count += 1
+
+        return Response({"saved": saved_count, "cleared": cleared_count})
+
+
 class DashboardStatsAPIView(APIView):
     """Return live database counts and recent sync activity for the dashboard."""
 
@@ -655,7 +799,13 @@ class DynamicFilterOptionsAPIView(APIView):
 
         qs = Section.objects.all()
         if session_id:
-            qs = qs.filter(academic_session_id=session_id)
+            session_name = (
+                AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+            )
+            if session_name:
+                qs = qs.filter(academic_session__name__iexact=session_name)
+            else:
+                qs = qs.filter(academic_session_id=session_id)
         if school_id:
             qs = qs.filter(school_id=school_id)
 

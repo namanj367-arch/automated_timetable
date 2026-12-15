@@ -15,6 +15,7 @@ import type {
   RoomAvailability,
   School,
   Section,
+  SectionRoomScopeItem,
   Subject,
   SubjectRequirement,
   TimeSlot,
@@ -346,6 +347,34 @@ export async function fetchCombinedClassCandidates(params?: ListParams): Promise
   const { data } = await apiClient.get<{ count: number; results: CombinedClassCandidate[] }>(
     '/master/combined-classes/candidates/',
     { params: cleanParams(params) },
+  );
+  return data;
+}
+
+export async function fetchSectionRoomScope(params: {
+  academic_session: number | string;
+  programme: number | string;
+  semester: string;
+  branch?: number | string;
+}): Promise<{ count: number; results: SectionRoomScopeItem[] }> {
+  const { data } = await apiClient.get<{ count: number; results: SectionRoomScopeItem[] }>(
+    '/master/section-rooms/scope/',
+    { params: cleanParams(params) },
+  );
+  return data;
+}
+
+export async function bulkSaveSectionRooms(payload: {
+  assignments: {
+    academic_session: number;
+    section: number;
+    preferred_classroom: number | null;
+    preferred_lab: number | null;
+  }[];
+}): Promise<{ saved: number; cleared: number }> {
+  const { data } = await apiClient.post<{ saved: number; cleared: number }>(
+    '/master/section-rooms/bulk-save/',
+    payload,
   );
   return data;
 }

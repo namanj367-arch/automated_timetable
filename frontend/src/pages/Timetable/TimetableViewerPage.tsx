@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Copy, History, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight,
+  FolderOpen,
+  GraduationCap,
+  History,
+  Printer,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { EmptyState } from '../../components/common/EmptyState';
 import { ErrorBanner } from '../../components/common/ErrorBanner';
 import { LoadingState } from '../../components/common/LoadingState';
@@ -8,24 +20,18 @@ import { Modal } from '../../components/common/Modal';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { TimetableGrid } from '../../components/timetable/TimetableGrid';
 import { extractApiError } from '../../services/api';
+import { fetchTimeSlots } from '../../services/masterService';
 import {
-  fetchAcademicSessions,
-  fetchFilterOptions,
-  fetchTimeSlots,
-} from '../../services/masterService';
-import {
+  createTimetableEntry,
   deleteTimetable,
+  fetchSlotOptions,
   fetchTimetableEntries,
   fetchTimetableHistory,
   fetchTimetables,
   publishTimetable,
-  reviewTimetable,
-  reviseTimetable,
-  validateTimetable,
+  type SlotOptionsResponse,
 } from '../../services/timetableService';
 import type {
-  AcademicSession,
-  DynamicFilterOptions,
   TimeSlot,
   Timetable,
   TimetableChangeLog,
@@ -37,20 +43,14 @@ type ViewMode = 'all' | 'section' | 'faculty' | 'classroom';
 
 export function TimetableViewerPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [sessions, setSessions] = useState<AcademicSession[]>([]);
-  const [filterOpts, setFilterOpts] = useState<DynamicFilterOptions>({
-    schools: [],
-    programmes: [],
-    semesters: [],
-  });
-  const [schoolFilter, setSchoolFilter] = useState('');
-  const [sessionFilter, setSessionFilter] = useState('');
-  const [programmeFilter, setProgrammeFilter] = useState('');
-  const [semesterFilter, setSemesterFilter] = useState('');
 
   const [timetables, setTimetables] = useState<Timetable[]>([]);
-  const [showOlderVersions, setShowOlderVersions] = useState(false);
+  const [selectedProgrammeId, setSelectedProgrammeId] = useState<string>('');
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [selectedId, setSelectedId] = useState<string>(searchParams.get('timetable') || '');
+  const [programmeSearch, setProgrammeSearch] = useState('');
+  const [showOlderVersions, setShowOlderVersions] = useState(false);
+
   const [entries, setEntries] = useState<TimetableEntry[]>([]);
   const [slots, setSlots] = useState<TimeSlot[]>([]);
 
@@ -58,63 +58,62 @@ export function TimetableViewerPage() {
   const [entityFilter, setEntityFilter] = useState('');
   const [dayFilter, setDayFilter] = useState<string>('');
 
-  const [loading, setLoading] = useState(true);
+  const [loadingList, setLoadingList] = useState(true);
+  const [loadingGrid, setLoadingGrid] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyData, setHistoryData] = useState<{
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditData, setAuditData] = useState<{
     change_logs: TimetableChangeLog[];
     generation_runs: TimetableGenerationRun[];
   } | null>(null);
 
-  useEffect(() => {
-    fetchAcademicSessions()
-      .then((res) => setSessions(res.results))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    fetchFilterOptions({
-      academic_session: sessionFilter || undefined,
-      school: schoolFilter || undefined,
-      programme: programmeFilter || undefined,
-    })
-      .then(setFilterOpts)
-      .catch(() => {});
-  }, [sessionFilter, schoolFilter, programmeFilter]);
+  // Click-to-Assign modal state
+  const [assignSlot, setAssignSlot] = useState<TimeSlot | null>(null);
+  const [slotOptions, setSlotOptions] = useState<SlotOptionsResponse | null>(null);
+  const [assignSubjectId, setAssignSubjectId] = useState('');
+  const [assignCustomSubject, setAssignCustomSubject] = useState('');
+  const [assignFacultyId, setAssignFacultyId] = useState('');
+  const [assignRoomId, setAssignRoomId] = useState('');
+  const [assignType, setAssignType] = useState<'theory' | 'practical' | 'tutorial'>('theory');
+  const [assignLoading, setAssignLoading] = useState(false);
+  const [assignSaving, setAssignSaving] = useState(false);
 
   const loadTimetables = useCallback(async () => {
+    setLoadingList(true);
     try {
       const all: Timetable[] = [];
       let pageNum = 1;
-      while (pageNum <= 20) {
-        const res = await fetchTimetables({
-          page: pageNum,
-          academic_session: sessionFilter || undefined,
-          programme__school: schoolFilter || undefined,
-          programme: programmeFilter || undefined,
-          semester: semesterFilter || undefined,
-        });
+      while (pageNum <= 25) {
+        const res = await fetchTimetables({ page: pageNum });
         all.push(...res.results);
         if (!res.next) break;
         pageNum += 1;
       }
       setTimetables(all);
-      if (all.length === 0) {
-        setSelectedId('');
-      } else if (!selectedId || !all.some((t) => String(t.id) === selectedId)) {
-        setSelectedId(String(all[0].id));
-        setEntityFilter('');
-      }
     } catch (err) {
       setError(extractApiError(err).message);
+    } finally {
+      setLoadingList(false);
     }
-  }, [selectedId, sessionFilter, schoolFilter, programmeFilter, semesterFilter]);
+  }, []);
 
   useEffect(() => {
     void loadTimetables();
   }, [loadTimetables]);
+
+  // Sync breadcrumb state if user arrives via /timetables?timetable=<id>
+  useEffect(() => {
+    const paramId = searchParams.get('timetable');
+    if (paramId && timetables.length > 0) {
+      const found = timetables.find((t) => String(t.id) === paramId);
+      if (found) {
+        setSelectedId(String(found.id));
+        setSelectedProgrammeId(String(found.programme));
+        setSelectedSessionId(String(found.academic_session));
+      }
+    }
+  }, [searchParams, timetables]);
 
   const activeTimetable = timetables.find((t) => String(t.id) === selectedId) || null;
 
@@ -122,10 +121,10 @@ export function TimetableViewerPage() {
     if (!activeTimetable) {
       setEntries([]);
       setSlots([]);
-      setLoading(false);
+      setLoadingGrid(false);
       return;
     }
-    setLoading(true);
+    setLoadingGrid(true);
     setError(null);
     try {
       const allEntries: TimetableEntry[] = [];
@@ -148,7 +147,7 @@ export function TimetableViewerPage() {
     } catch (err) {
       setError(extractApiError(err).message);
     } finally {
-      setLoading(false);
+      setLoadingGrid(false);
     }
   }, [activeTimetable]);
 
@@ -169,12 +168,176 @@ export function TimetableViewerPage() {
     }
   };
 
-  const openHistory = async () => {
+  const openAuditLog = async () => {
     if (!activeTimetable) return;
+    setError(null);
     try {
       const data = await fetchTimetableHistory(activeTimetable.id);
-      setHistoryData(data);
-      setHistoryOpen(true);
+      setAuditData(data);
+      setAuditOpen(true);
+    } catch (err) {
+      setError(extractApiError(err).message);
+    }
+  };
+
+  const openAssignModal = async (slot: TimeSlot) => {
+    if (!activeTimetable || !entityFilter) return;
+    setAssignSlot(slot);
+    setSlotOptions(null);
+    setAssignSubjectId('');
+    setAssignCustomSubject('');
+    setAssignFacultyId('');
+    setAssignRoomId('');
+    setAssignType('theory');
+    setAssignLoading(true);
+    setError(null);
+    try {
+      const opts = await fetchSlotOptions(activeTimetable.id, slot.id, Number(entityFilter));
+      setSlotOptions(opts);
+      if (opts.free_classrooms.length > 0) {
+        setAssignRoomId(String(opts.free_classrooms[0].id));
+      }
+    } catch (err) {
+      setError(extractApiError(err).message);
+      setAssignSlot(null);
+    } finally {
+      setAssignLoading(false);
+    }
+  };
+
+  const handleAssignSubmit = async () => {
+    const isCustom = assignSubjectId === '__CUSTOM__';
+    if (
+      !activeTimetable ||
+      !assignSlot ||
+      !entityFilter ||
+      (!isCustom && !assignSubjectId) ||
+      (isCustom && !assignCustomSubject.trim()) ||
+      !assignFacultyId ||
+      !assignRoomId
+    ) {
+      setError('Select or enter a Subject, Free Faculty, and Free Room.');
+      return;
+    }
+    setAssignSaving(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      await createTimetableEntry({
+        timetable: activeTimetable.id,
+        section: Number(entityFilter),
+        subject: isCustom ? undefined : Number(assignSubjectId),
+        custom_subject: isCustom ? assignCustomSubject.trim() : undefined,
+        faculty: Number(assignFacultyId),
+        classroom: Number(assignRoomId),
+        time_slot: assignSlot.id,
+        session_type: assignType,
+      });
+      setAssignSlot(null);
+      setActionMsg('Assigned class to free slot.');
+      await loadTimetables();
+      await loadEntriesAndSlots();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setAssignSaving(false);
+    }
+  };
+
+  // Level 1: Group timetables by Programme
+  const programmeCards = Array.from(
+    timetables
+      .reduce((map, t) => {
+        const existing = map.get(t.programme);
+        if (!existing) {
+          map.set(t.programme, {
+            id: t.programme,
+            name: t.programme_name,
+            sessions: new Set([t.academic_session]),
+            semesters: new Set([`${t.academic_session}-${t.semester}`]),
+          });
+        } else {
+          existing.sessions.add(t.academic_session);
+          existing.semesters.add(`${t.academic_session}-${t.semester}`);
+        }
+        return map;
+      }, new Map<number, { id: number; name: string; sessions: Set<number>; semesters: Set<string> }>())
+      .values(),
+  )
+    .filter((p) => !programmeSearch.trim() || p.name.toLowerCase().includes(programmeSearch.toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  // Level 2: Sessions for selected Programme
+  const programmeTimetables = timetables.filter(
+    (t) => String(t.programme) === selectedProgrammeId,
+  );
+  const selectedProgrammeName = programmeTimetables[0]?.programme_name || '';
+
+  const sessionCards = Array.from(
+    programmeTimetables
+      .reduce((map, t) => {
+        const existing = map.get(t.academic_session);
+        if (!existing) {
+          map.set(t.academic_session, {
+            id: t.academic_session,
+            name: t.session_name,
+            semesters: new Set([t.semester]),
+            latestStatus: t.status,
+          });
+        } else {
+          existing.semesters.add(t.semester);
+        }
+        return map;
+      }, new Map<number, { id: number; name: string; semesters: Set<string>; latestStatus: string }>())
+      .values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+
+  // Level 3: Semesters (latest version per semester) for selected Programme + Session
+  const sessionTimetables = programmeTimetables.filter(
+    (t) => String(t.academic_session) === selectedSessionId,
+  );
+  const selectedSessionName = sessionTimetables[0]?.session_name || '';
+
+  const semesterCards = Array.from(
+    sessionTimetables
+      .reduce((map, t) => {
+        const existing = map.get(t.semester);
+        if (!existing || t.version > existing.version) {
+          map.set(t.semester, t);
+        }
+        return map;
+      }, new Map<string, Timetable>())
+      .values(),
+  ).sort((a, b) => a.semester.localeCompare(b.semester));
+
+  // Level 4: Versions for active (Programme, Session, Semester)
+  const versionsForActiveSemester = activeTimetable
+    ? sessionTimetables
+        .filter((t) => t.semester === activeTimetable.semester)
+        .sort((a, b) => b.version - a.version)
+    : [];
+
+  const visibleVersions = showOlderVersions
+    ? versionsForActiveSemester
+    : versionsForActiveSemester.slice(0, 1);
+
+  const handleDeleteCurrent = async () => {
+    if (!activeTimetable) return;
+    if (
+      !window.confirm(
+        `Delete ${activeTimetable.programme_name} · ${activeTimetable.semester} (v${activeTimetable.version})?`,
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setActionMsg(null);
+    try {
+      await deleteTimetable(activeTimetable.id);
+      setSelectedId('');
+      setSearchParams({});
+      setActionMsg(`Deleted v${activeTimetable.version}.`);
+      await loadTimetables();
     } catch (err) {
       setError(extractApiError(err).message);
     }
@@ -198,7 +361,6 @@ export function TimetableViewerPage() {
     new Map(entries.map((e) => [e.classroom, e.classroom_name])).entries(),
   ).sort((a, b) => a[1].localeCompare(b[1]));
 
-  // Auto-select first section when switching to Section-wise or loading a new timetable
   useEffect(() => {
     if (viewMode === 'section' && sectionOptions.length > 0 && !entityFilter) {
       setEntityFilter(String(sectionOptions[0].id));
@@ -217,72 +379,6 @@ export function TimetableViewerPage() {
     return true;
   });
 
-  // Keep latest version per (session, programme, semester) unless showOlderVersions is enabled
-  const visibleTimetables = showOlderVersions
-    ? timetables
-    : Array.from(
-        timetables
-          .reduce((map, t) => {
-            const key = `${t.academic_session}-${t.programme}-${t.semester}`;
-            const cur = map.get(key);
-            if (!cur || t.version > cur.version) {
-              map.set(key, t);
-            }
-            return map;
-          }, new Map<string, Timetable>())
-          .values(),
-      );
-
-  const olderDraftsForActive = activeTimetable
-    ? timetables.filter(
-        (t) =>
-          t.id !== activeTimetable.id &&
-          t.academic_session === activeTimetable.academic_session &&
-          t.programme === activeTimetable.programme &&
-          t.semester === activeTimetable.semester &&
-          t.version < activeTimetable.version &&
-          t.status !== 'published',
-      )
-    : [];
-
-  const handleDeleteCurrent = async () => {
-    if (!activeTimetable) return;
-    if (!window.confirm(`Delete ${activeTimetable.programme_name} · ${activeTimetable.semester} (v${activeTimetable.version})?`)) {
-      return;
-    }
-    setError(null);
-    setActionMsg(null);
-    try {
-      await deleteTimetable(activeTimetable.id);
-      setSelectedId('');
-      setSearchParams({});
-      setActionMsg(`Deleted v${activeTimetable.version}.`);
-      await loadTimetables();
-    } catch (err) {
-      setError(extractApiError(err).message);
-    }
-  };
-
-  const handleDeleteOlderDrafts = async () => {
-    if (!activeTimetable || olderDraftsForActive.length === 0) return;
-    if (
-      !window.confirm(
-        `Delete ${olderDraftsForActive.length} older draft version(s) of ${activeTimetable.programme_name} · ${activeTimetable.semester}?`,
-      )
-    ) {
-      return;
-    }
-    setError(null);
-    setActionMsg(null);
-    try {
-      await Promise.all(olderDraftsForActive.map((t) => deleteTimetable(t.id)));
-      setActionMsg(`Deleted ${olderDraftsForActive.length} older version(s).`);
-      await loadTimetables();
-    } catch (err) {
-      setError(extractApiError(err).message);
-    }
-  };
-
   const validation = activeTimetable?.validation_summary;
   const conflictGroups = validation
     ? [
@@ -295,130 +391,103 @@ export function TimetableViewerPage() {
       ]
     : [];
 
+  const goBack = () => {
+    setError(null);
+    setActionMsg(null);
+    if (activeTimetable) {
+      setSelectedId('');
+      setSearchParams({});
+      setEntityFilter('');
+    } else if (selectedSessionId) {
+      setSelectedSessionId('');
+    } else if (selectedProgrammeId) {
+      setSelectedProgrammeId('');
+    }
+  };
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-semibold text-slate-900">Timetable Viewer & Review</h2>
-        <p className="text-sm text-slate-500">
-          All generated timetables across departments are preserved and interconnected. Filter by School, Session, Programme, and Semester below.
-        </p>
+    <div className="space-y-5 print:space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-4 print:hidden">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">Timetable Viewer & Review</h2>
+          <p className="text-sm text-slate-500">
+            Browse generated timetables by Programme → Session → Semester, then inspect section schedules.
+          </p>
+        </div>
+
+        {(selectedProgrammeId || selectedSessionId || activeTimetable) && (
+          <button
+            type="button"
+            onClick={goBack}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back
+          </button>
+        )}
       </div>
 
-      {/* Interconnected Timetable Finder Bar */}
-      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-5">
-        <div>
-          <label className="block text-xs font-medium text-slate-600">School (Optional)</label>
-          <select
-            value={schoolFilter}
-            onChange={(e) => {
-              setSchoolFilter(e.target.value);
-              setProgrammeFilter('');
-              setSemesterFilter('');
-              setSelectedId('');
-            }}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-          >
-            <option value="">All Schools</option>
-            {filterOpts.schools.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600">Academic Session</label>
-          <select
-            value={sessionFilter}
-            onChange={(e) => {
-              setSessionFilter(e.target.value);
-              setProgrammeFilter('');
-              setSemesterFilter('');
-              setSelectedId('');
-            }}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-          >
-            <option value="">All Sessions</option>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600">Programme</label>
-          <select
-            value={programmeFilter}
-            onChange={(e) => {
-              setProgrammeFilter(e.target.value);
-              setSemesterFilter('');
-              setSelectedId('');
-            }}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-          >
-            <option value="">All Programmes</option>
-            {filterOpts.programmes.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600">Semester</label>
-          <select
-            value={semesterFilter}
-            onChange={(e) => {
-              setSemesterFilter(e.target.value);
-              setSelectedId('');
-            }}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-          >
-            <option value="">All Semesters</option>
-            {filterOpts.semesters.map((sem) => (
-              <option key={sem} value={sem}>
-                {sem}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <div className="flex items-center justify-between gap-2">
-            <label className="block text-xs font-medium text-slate-600">
-              Generated Timetables ({visibleTimetables.length})
-            </label>
-            <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showOlderVersions}
-                onChange={(e) => setShowOlderVersions(e.target.checked)}
-              />
-              Show older
-            </label>
-          </div>
-          <select
-            value={selectedId}
-            onChange={(e) => {
-              setSelectedId(e.target.value);
-              setSearchParams(e.target.value ? { timetable: e.target.value } : {});
-              setEntityFilter('');
-            }}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-          >
-            <option value="">Select Timetable...</option>
-            {visibleTimetables.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.programme_name} · {t.semester} ({t.session_name}) — v{t.version} [{t.status}]
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+      {/* Breadcrumb Navigation */}
+      <nav className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 print:hidden">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedProgrammeId('');
+            setSelectedSessionId('');
+            setSelectedId('');
+            setSearchParams({});
+            setEntityFilter('');
+          }}
+          className={`font-medium hover:text-indigo-600 ${
+            !selectedProgrammeId ? 'text-slate-900' : ''
+          }`}
+        >
+          Programmes
+        </button>
+        {selectedProgrammeId && (
+          <>
+            <ChevronRight className="h-3.5 w-3.5" />
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSessionId('');
+                setSelectedId('');
+                setSearchParams({});
+                setEntityFilter('');
+              }}
+              className={`font-medium hover:text-indigo-600 ${
+                !selectedSessionId ? 'text-slate-900' : ''
+              }`}
+            >
+              {selectedProgrammeName || 'Programme'}
+            </button>
+          </>
+        )}
+        {selectedSessionId && (
+          <>
+            <ChevronRight className="h-3.5 w-3.5" />
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedId('');
+                setSearchParams({});
+                setEntityFilter('');
+              }}
+              className={`font-medium hover:text-indigo-600 ${
+                !activeTimetable ? 'text-slate-900' : ''
+              }`}
+            >
+              {selectedSessionName || 'Session'}
+            </button>
+          </>
+        )}
+        {activeTimetable && (
+          <>
+            <ChevronRight className="h-3.5 w-3.5" />
+            <span className="font-semibold text-slate-900">{activeTimetable.semester}</span>
+          </>
+        )}
+      </nav>
 
       {error && <ErrorBanner message={error} />}
       {actionMsg && (
@@ -427,15 +496,130 @@ export function TimetableViewerPage() {
         </div>
       )}
 
-      {!activeTimetable ? (
+      {loadingList ? (
+        <LoadingState message="Loading generated timetables..." />
+      ) : timetables.length === 0 ? (
         <EmptyState
-          title="No timetables available"
+          title="No timetables generated yet"
           description="Generate a timetable from the Generate Timetable page first."
         />
+      ) : !selectedProgrammeId ? (
+        /* LEVEL 1: PROGRAMME CARDS */
+        <div className="space-y-4">
+          <input
+            type="search"
+            value={programmeSearch}
+            onChange={(e) => setProgrammeSearch(e.target.value)}
+            placeholder="Search programme..."
+            className="w-full sm:w-72 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+          />
+          {programmeCards.length === 0 ? (
+            <EmptyState
+              title="No matching programmes"
+              description="Try clearing your search filter."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {programmeCards.map((prog) => (
+                <button
+                  key={prog.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedProgrammeId(String(prog.id));
+                    setSelectedSessionId('');
+                    setSelectedId('');
+                  }}
+                  className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-400 hover:shadow-md"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                      <GraduationCap className="h-5 w-5" />
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-indigo-600" />
+                  </div>
+                  <div className="mt-4">
+                    <h3 className="text-base font-semibold text-slate-900">{prog.name}</h3>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {prog.sessions.size} {prog.sessions.size === 1 ? 'Session' : 'Sessions'} ·{' '}
+                      {prog.semesters.size}{' '}
+                      {prog.semesters.size === 1 ? 'Semester' : 'Semesters'} generated
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : !selectedSessionId ? (
+        /* LEVEL 2: SESSION CARDS */
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {sessionCards.map((sess) => (
+            <button
+              key={sess.id}
+              type="button"
+              onClick={() => {
+                setSelectedSessionId(String(sess.id));
+                setSelectedId('');
+              }}
+              className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-400 hover:shadow-md"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-50 text-sky-600">
+                  <CalendarDays className="h-5 w-5" />
+                </div>
+                <ChevronRight className="h-4 w-4 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-indigo-600" />
+              </div>
+              <div className="mt-4">
+                <h3 className="text-base font-semibold text-slate-900">{sess.name}</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {sess.semesters.size} {sess.semesters.size === 1 ? 'Semester' : 'Semesters'}:{' '}
+                  {Array.from(sess.semesters).sort().join(', ')}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
+      ) : !activeTimetable ? (
+        /* LEVEL 3: SEMESTER CARDS */
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {semesterCards.map((tt) => (
+            <button
+              key={tt.id}
+              type="button"
+              onClick={() => {
+                setSelectedId(String(tt.id));
+                setSearchParams({ timetable: String(tt.id) });
+                setEntityFilter('');
+              }}
+              className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-indigo-400 hover:shadow-md"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                  <FolderOpen className="h-5 w-5" />
+                </div>
+                <StatusBadge status={tt.status} />
+              </div>
+              <div className="mt-4 space-y-1.5">
+                <h3 className="text-base font-semibold text-slate-900">{tt.semester}</h3>
+                <p className="text-xs text-slate-500">
+                  Latest: v{tt.version} · {tt.entry_count} scheduled periods
+                </p>
+                <p
+                  className={`text-xs font-medium ${
+                    tt.is_valid ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {tt.is_valid ? 'Valid (0 Clashes)' : 'Has conflicts — click to inspect'}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
       ) : (
+        /* LEVEL 4: TIMETABLE GRID & SECTION VIEW */
         <>
           {/* Workflow & Action Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm print:hidden">
             <div className="flex flex-wrap items-center gap-3">
               <StatusBadge status={activeTimetable.status} />
               <span
@@ -450,38 +634,50 @@ export function TimetableViewerPage() {
                 )}
                 {activeTimetable.is_valid ? 'Valid (0 Clashes)' : `${conflictGroups.length} Conflicts`}
               </span>
-              <span className="text-xs text-slate-500">
-                Version {activeTimetable.version} · {activeTimetable.entry_count} entries
-              </span>
+              <select
+                value={selectedId}
+                onChange={(e) => {
+                  setSelectedId(e.target.value);
+                  setSearchParams(e.target.value ? { timetable: e.target.value } : {});
+                  setEntityFilter('');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+              >
+                {visibleVersions.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    v{t.version} [{t.status}] · {t.entry_count} entries
+                  </option>
+                ))}
+              </select>
+              {versionsForActiveSemester.length > 1 && (
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showOlderVersions}
+                    onChange={(e) => setShowOlderVersions(e.target.checked)}
+                  />
+                  Show older ({versionsForActiveSemester.length - 1})
+                </label>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  void runAction(
-                    () => validateTimetable(activeTimetable.id),
-                    'Clash detection & validation completed.',
-                  )
-                }
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
-                Validate Clashes
+                <Printer className="h-3.5 w-3.5" />
+                Print / PDF
               </button>
-              {activeTimetable.status !== 'published' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void runAction(
-                      () => reviewTimetable(activeTimetable.id),
-                      'Timetable marked as reviewed.',
-                    )
-                  }
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Mark Reviewed
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void openAuditLog()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <History className="h-3.5 w-3.5" />
+                Audit Log
+              </button>
               {activeTimetable.status !== 'published' && (
                 <button
                   type="button"
@@ -498,43 +694,12 @@ export function TimetableViewerPage() {
                   Publish
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  void runAction(
-                    () => reviseTimetable(activeTimetable.id),
-                    'Created new revision preserving prior version.',
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                New Revision
-              </button>
-              <button
-                type="button"
-                onClick={() => void openHistory()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <History className="h-3.5 w-3.5" />
-                History
-              </button>
-              {olderDraftsForActive.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteOlderDrafts()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete Older ({olderDraftsForActive.length})
-                </button>
-              )}
               {activeTimetable.status !== 'published' && (
                 <button
                   type="button"
                   onClick={() => void handleDeleteCurrent()}
                   title="Delete this timetable version"
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete
@@ -556,7 +721,7 @@ export function TimetableViewerPage() {
           )}
 
           {/* View Mode Filters */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 print:hidden">
             <div className="flex gap-1 rounded-lg border border-slate-200 bg-white p-1">
               {(
                 [
@@ -628,7 +793,7 @@ export function TimetableViewerPage() {
 
           {/* Clickable Section Selector Cards */}
           {viewMode === 'section' && sectionOptions.length > 0 && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 print:hidden">
               {sectionOptions.map((sec) => {
                 const active = String(sec.id) === entityFilter;
                 return (
@@ -655,14 +820,14 @@ export function TimetableViewerPage() {
           )}
 
           {/* Printable aSc-style Timetable Header */}
-          <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+          <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm print:border-0 print:px-1 print:py-1 print:shadow-none">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
               <span>Session: {activeTimetable.session_name}</span>
               <span>
                 Version {activeTimetable.version} · {activeTimetable.status}
               </span>
             </div>
-            <h3 className="mt-1 text-center text-xl font-bold text-slate-900">
+            <h3 className="mt-1 text-center text-xl font-bold text-slate-900 print:mt-0.5 print:text-base">
               {activeTimetable.programme_name} — {activeTimetable.semester}
               {activeSectionMeta
                 ? ` — Section ${activeSectionMeta.name}${
@@ -672,7 +837,7 @@ export function TimetableViewerPage() {
             </h3>
           </div>
 
-          {loading ? (
+          {loadingGrid ? (
             <LoadingState message="Loading timetable grid..." />
           ) : (
             <TimetableGrid
@@ -680,36 +845,203 @@ export function TimetableViewerPage() {
               entries={filteredEntries}
               dayFilter={dayFilter === '' ? null : Number(dayFilter)}
               showSectionLabel={viewMode !== 'section' || !entityFilter}
+              onEmptyCellClick={
+                viewMode === 'section' && entityFilter && activeTimetable.status !== 'published'
+                  ? (slot) => void openAssignModal(slot)
+                  : undefined
+              }
             />
           )}
         </>
       )}
 
       <Modal
-        open={historyOpen}
-        title="Timetable Version & Change History"
-        onClose={() => setHistoryOpen(false)}
+        open={assignSlot !== null}
+        title={
+          assignSlot && activeSectionMeta
+            ? `Assign Class — Section ${activeSectionMeta.name} · ${assignSlot.day_name} P${assignSlot.slot_number} (${assignSlot.start_time.slice(0, 5)}–${assignSlot.end_time.slice(0, 5)})`
+            : 'Assign Class to Free Slot'
+        }
+        onClose={() => setAssignSlot(null)}
       >
-        {historyData ? (
+        {assignLoading ? (
+          <LoadingState message="Checking free faculty & rooms..." />
+        ) : slotOptions ? (
           <div className="space-y-4 text-xs">
             <div>
-              <h4 className="font-semibold text-slate-900">Change Log</h4>
-              <ul className="mt-2 space-y-2">
-                {historyData.change_logs.map((log) => (
-                  <li key={log.id} className="rounded-lg border border-slate-200 p-2.5">
-                    <span className="font-semibold uppercase text-indigo-700">{log.action}</span> ·{' '}
-                    <span className="text-slate-500">
-                      {new Date(log.created_at).toLocaleString()}
-                    </span>
-                    <p className="mt-1 text-slate-700">{log.description}</p>
-                  </li>
+              <label className="block font-medium text-slate-700">Subject</label>
+              <select
+                value={assignSubjectId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAssignSubjectId(val);
+                  const chosen = slotOptions.subjects.find((s) => String(s.id) === val);
+                  if (chosen) {
+                    if (chosen.mapped_faculty_is_free) {
+                      setAssignFacultyId(String(chosen.mapped_faculty_id));
+                    } else {
+                      setAssignFacultyId('');
+                    }
+                    if (chosen.subject_type.toLowerCase().includes('practical')) {
+                      setAssignType('practical');
+                    } else {
+                      setAssignType('theory');
+                    }
+                  }
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">Select Subject...</option>
+                <option value="__CUSTOM__">+ Write Custom Subject (Library, Workshop, etc.)</option>
+                {slotOptions.subjects.map((sub) => (
+                  <option key={sub.id} value={sub.id}>
+                    {sub.subject_code} — {sub.subject_name} (Mapped: {sub.mapped_faculty_name}
+                    {sub.mapped_faculty_is_free ? ' · Free' : ' · Busy'})
+                  </option>
                 ))}
-              </ul>
+              </select>
+            </div>
+
+            {assignSubjectId === '__CUSTOM__' && (
+              <div>
+                <label className="block font-medium text-slate-700">Custom Subject Name</label>
+                <input
+                  type="text"
+                  value={assignCustomSubject}
+                  onChange={(e) => setAssignCustomSubject(e.target.value)}
+                  placeholder="e.g. Library, Workshop, Mentoring, Sports..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block font-medium text-slate-700">
+                Free Faculty at This Slot ({slotOptions.free_faculty.length} available)
+              </label>
+              <select
+                value={assignFacultyId}
+                onChange={(e) => setAssignFacultyId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">Select Free Faculty...</option>
+                {slotOptions.free_faculty.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                    {f.kind ? ` (${f.kind})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700">
+                  Free Room / Lab ({slotOptions.free_classrooms.length} available)
+                </label>
+                <select
+                  value={assignRoomId}
+                  onChange={(e) => setAssignRoomId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="">Select Free Room...</option>
+                  {slotOptions.free_classrooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.room_type}, cap {r.capacity})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700">Session Type</label>
+                <select
+                  value={assignType}
+                  onChange={(e) =>
+                    setAssignType(e.target.value as 'theory' | 'practical' | 'tutorial')
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="theory">Theory</option>
+                  <option value="practical">Practical</option>
+                  <option value="tutorial">Tutorial</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAssignSlot(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  assignSaving ||
+                  (assignSubjectId === '__CUSTOM__' ? !assignCustomSubject.trim() : !assignSubjectId) ||
+                  !assignFacultyId ||
+                  !assignRoomId
+                }
+                onClick={() => void handleAssignSubmit()}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {assignSaving ? 'Saving...' : 'Assign & Save'}
+              </button>
             </div>
           </div>
         ) : null}
       </Modal>
+
+      <Modal
+        open={auditOpen}
+        title="Timetable Audit Log"
+        onClose={() => setAuditOpen(false)}
+      >
+        {auditData && (
+          <div className="space-y-4 text-xs">
+            <div>
+              <h4 className="font-semibold text-slate-900">Generation Runs</h4>
+              {auditData.generation_runs.length === 0 ? (
+                <p className="mt-1 text-slate-400">No generation runs recorded.</p>
+              ) : (
+                <div className="mt-2 space-y-1.5">
+                  {auditData.generation_runs.map((run) => (
+                    <div key={run.id} className="rounded-lg bg-slate-50 p-2.5">
+                      <span className="font-semibold uppercase">{run.status}</span> ·{' '}
+                      {run.scheduled_sessions}/{run.total_required_sessions} sessions · Clashes:{' '}
+                      {run.clash_count}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <h4 className="font-semibold text-slate-900">Audit Trail</h4>
+              {auditData.change_logs.length === 0 ? (
+                <p className="mt-1 text-slate-400">No audit entries recorded yet.</p>
+              ) : (
+                <div className="mt-2 space-y-1.5">
+                  {auditData.change_logs.map((log) => (
+                    <div key={log.id} className="rounded-lg bg-slate-50 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold uppercase text-slate-900">{log.action}</span>
+                        <span className="text-[11px] text-slate-400">
+                          {new Date(log.created_at).toLocaleString()}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-slate-600">
+                        By {log.actor_username || 'System'} — {log.description}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
-
