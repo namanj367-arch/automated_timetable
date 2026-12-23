@@ -66,8 +66,10 @@ export function TimeSlotsPage() {
     schools: [],
     programmes: [],
     branches: [],
+    sessions: [],
     semesters: [],
   });
+  const [reqSchoolId, setReqSchoolId] = useState('');
   const [reqSessionId, setReqSessionId] = useState('');
   const [reqProgrammeId, setReqProgrammeId] = useState('');
   const [reqBranchId, setReqBranchId] = useState('');
@@ -92,14 +94,17 @@ export function TimeSlotsPage() {
   const [availReason, setAvailReason] = useState('');
 
   // Combined Classes state (dynamically connected to Subject & FacultyMapping)
+  const [combSchoolId, setCombSchoolId] = useState('');
   const [combSessionId, setCombSessionId] = useState('');
   const [combProgrammeId, setCombProgrammeId] = useState('');
+  const [combBranchId, setCombBranchId] = useState('');
   const [combSemester, setCombSemester] = useState('');
   const [combSearch, setCombSearch] = useState('');
   const [combFilterOpts, setCombFilterOpts] = useState<DynamicFilterOptions>({
     schools: [],
     programmes: [],
     branches: [],
+    sessions: [],
     semesters: [],
   });
   const [combCandidates, setCombCandidates] = useState<CombinedClassCandidate[]>([]);
@@ -155,13 +160,14 @@ export function TimeSlotsPage() {
 
   useEffect(() => {
     fetchFilterOptions({
-      academic_session: reqSessionId || undefined,
+      school: reqSchoolId || undefined,
       programme: reqProgrammeId || undefined,
       branch: reqBranchId || undefined,
+      academic_session: reqSessionId || undefined,
     })
       .then(setFilterOpts)
       .catch(() => {});
-  }, [reqSessionId, reqProgrammeId, reqBranchId]);
+  }, [reqSchoolId, reqProgrammeId, reqBranchId, reqSessionId]);
 
   const loadRequirements = useCallback(async () => {
     try {
@@ -193,12 +199,14 @@ export function TimeSlotsPage() {
 
   useEffect(() => {
     fetchFilterOptions({
-      academic_session: combSessionId || undefined,
+      school: combSchoolId || undefined,
       programme: combProgrammeId || undefined,
+      branch: combBranchId || undefined,
+      academic_session: combSessionId || undefined,
     })
       .then(setCombFilterOpts)
       .catch(() => {});
-  }, [combSessionId, combProgrammeId]);
+  }, [combSchoolId, combProgrammeId, combBranchId, combSessionId]);
 
   const loadCombinedData = useCallback(async () => {
     try {
@@ -656,19 +664,20 @@ export function TimeSlotsPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <select
-              value={reqSessionId}
+              value={reqSchoolId}
               onChange={(e) => {
-                setReqSessionId(e.target.value);
+                setReqSchoolId(e.target.value);
                 setReqProgrammeId('');
                 setReqBranchId('');
+                setReqSessionId('');
                 setReqSemester('');
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
-              <option value="">Select Session...</option>
-              {sessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
+              <option value="">Select School...</option>
+              {filterOpts.schools.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}
                 </option>
               ))}
             </select>
@@ -677,6 +686,7 @@ export function TimeSlotsPage() {
               onChange={(e) => {
                 setReqProgrammeId(e.target.value);
                 setReqBranchId('');
+                setReqSessionId('');
                 setReqSemester('');
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -692,14 +702,31 @@ export function TimeSlotsPage() {
               value={reqBranchId}
               onChange={(e) => {
                 setReqBranchId(e.target.value);
+                setReqSessionId('');
                 setReqSemester('');
               }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              disabled={!reqProgrammeId}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
             >
               <option value="">All Branches...</option>
               {(filterOpts.branches || []).map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={reqSessionId}
+              onChange={(e) => {
+                setReqSessionId(e.target.value);
+                setReqSemester('');
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">Select Session...</option>
+              {(filterOpts.sessions ?? sessions).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
                 </option>
               ))}
             </select>
@@ -876,18 +903,20 @@ export function TimeSlotsPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <select
-                value={combSessionId}
+                value={combSchoolId}
                 onChange={(e) => {
-                  setCombSessionId(e.target.value);
+                  setCombSchoolId(e.target.value);
                   setCombProgrammeId('');
+                  setCombBranchId('');
+                  setCombSessionId('');
                   setCombSemester('');
                 }}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               >
-                <option value="">All Sessions</option>
-                {sessions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
+                <option value="">All Schools</option>
+                {combFilterOpts.schools.map((sc) => (
+                  <option key={sc.id} value={sc.id}>
+                    {sc.name}
                   </option>
                 ))}
               </select>
@@ -895,6 +924,8 @@ export function TimeSlotsPage() {
                 value={combProgrammeId}
                 onChange={(e) => {
                   setCombProgrammeId(e.target.value);
+                  setCombBranchId('');
+                  setCombSessionId('');
                   setCombSemester('');
                 }}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -903,6 +934,38 @@ export function TimeSlotsPage() {
                 {combFilterOpts.programmes.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={combBranchId}
+                onChange={(e) => {
+                  setCombBranchId(e.target.value);
+                  setCombSessionId('');
+                  setCombSemester('');
+                }}
+                disabled={!combProgrammeId}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
+              >
+                <option value="">All Branches</option>
+                {(combFilterOpts.branches || []).map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={combSessionId}
+                onChange={(e) => {
+                  setCombSessionId(e.target.value);
+                  setCombSemester('');
+                }}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">All Sessions</option>
+                {(combFilterOpts.sessions ?? sessions).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
                   </option>
                 ))}
               </select>
@@ -1203,19 +1266,20 @@ export function TimeSlotsPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <select
-              value={reqSessionId}
+              value={reqSchoolId}
               onChange={(e) => {
-                setReqSessionId(e.target.value);
+                setReqSchoolId(e.target.value);
                 setReqProgrammeId('');
                 setReqBranchId('');
+                setReqSessionId('');
                 setReqSemester('');
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
-              <option value="">Academic Session...</option>
-              {sessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
+              <option value="">Select School...</option>
+              {filterOpts.schools.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}
                 </option>
               ))}
             </select>
@@ -1224,11 +1288,12 @@ export function TimeSlotsPage() {
               onChange={(e) => {
                 setReqProgrammeId(e.target.value);
                 setReqBranchId('');
+                setReqSessionId('');
                 setReqSemester('');
               }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
-              <option value="">Programme...</option>
+              <option value="">Select Programme...</option>
               {filterOpts.programmes.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -1237,7 +1302,11 @@ export function TimeSlotsPage() {
             </select>
             <select
               value={reqBranchId}
-              onChange={(e) => setReqBranchId(e.target.value)}
+              onChange={(e) => {
+                setReqBranchId(e.target.value);
+                setReqSessionId('');
+                setReqSemester('');
+              }}
               disabled={!reqProgrammeId}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
             >
@@ -1249,11 +1318,26 @@ export function TimeSlotsPage() {
               ))}
             </select>
             <select
+              value={reqSessionId}
+              onChange={(e) => {
+                setReqSessionId(e.target.value);
+                setReqSemester('');
+              }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="">Select Session...</option>
+              {(filterOpts.sessions ?? sessions).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <select
               value={reqSemester}
               onChange={(e) => setReqSemester(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
-              <option value="">Semester...</option>
+              <option value="">Select Semester...</option>
               {filterOpts.semesters.map((sem) => (
                 <option key={sem} value={sem}>
                   {sem}

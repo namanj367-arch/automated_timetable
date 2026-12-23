@@ -797,21 +797,15 @@ class DynamicFilterOptionsAPIView(APIView):
         programme_id = request.query_params.get("programme")
         branch_id = request.query_params.get("branch")
 
-        qs = Section.objects.all()
-        if session_id:
-            session_name = (
-                AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
-            )
-            if session_name:
-                qs = qs.filter(academic_session__name__iexact=session_name)
-            else:
-                qs = qs.filter(academic_session_id=session_id)
-        if school_id:
-            qs = qs.filter(school_id=school_id)
-
-        school_ids = qs.exclude(school_id__isnull=True).values_list("school_id", flat=True).distinct()
+        all_sections = Section.objects.all()
+        school_ids = (
+            all_sections.exclude(school_id__isnull=True)
+            .values_list("school_id", flat=True)
+            .distinct()
+        )
         schools = SchoolSerializer(School.objects.filter(id__in=school_ids), many=True).data
 
+        qs = all_sections.filter(school_id=school_id) if school_id else all_sections
         programme_ids = (
             qs.exclude(programme_id__isnull=True).values_list("programme_id", flat=True).distinct()
         )
@@ -829,7 +823,31 @@ class DynamicFilterOptionsAPIView(APIView):
             many=True,
         ).data
 
-        sem_qs = branch_qs.filter(branch_id=branch_id) if branch_id else branch_qs
+        session_qs = branch_qs.filter(branch_id=branch_id) if branch_id else branch_qs
+        session_ids = (
+            session_qs.exclude(academic_session_id__isnull=True)
+            .values_list("academic_session_id", flat=True)
+            .distinct()
+        )
+        # Deduplicate sessions case-insensitively (e.g. july-december-2026 vs JULY-DECEMBER-2026)
+        seen_session_names: set[str] = set()
+        unique_session_objs = []
+        for sess in AcademicSession.objects.filter(id__in=session_ids).order_by("name", "id"):
+            key = sess.name.strip().lower()
+            if key not in seen_session_names:
+                seen_session_names.add(key)
+                unique_session_objs.append(sess)
+        sessions = AcademicSessionSerializer(unique_session_objs, many=True).data
+
+        sem_qs = session_qs
+        if session_id:
+            session_name = (
+                AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+            )
+            if session_name:
+                sem_qs = sem_qs.filter(academic_session__name__iexact=session_name)
+            else:
+                sem_qs = sem_qs.filter(academic_session_id=session_id)
         sem_qs = sem_qs.filter(Q(student_count__gt=0) | Q(faculty_mappings__isnull=False))
         semesters = sorted(
             set(sem_qs.exclude(semester="").values_list("semester", flat=True).distinct())
@@ -840,6 +858,7 @@ class DynamicFilterOptionsAPIView(APIView):
                 "schools": schools,
                 "programmes": programmes,
                 "branches": branches,
+                "sessions": sessions,
                 "semesters": semesters,
             }
         )

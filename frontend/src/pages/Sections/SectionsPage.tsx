@@ -13,12 +13,15 @@ export function SectionsPage() {
   const [options, setOptions] = useState<DynamicFilterOptions>({
     schools: [],
     programmes: [],
+    branches: [],
+    sessions: [],
     semesters: [],
   });
 
-  const [sessionId, setSessionId] = useState('');
   const [schoolId, setSchoolId] = useState('');
   const [programmeId, setProgrammeId] = useState('');
+  const [branchId, setBranchId] = useState('');
+  const [sessionId, setSessionId] = useState('');
   const [semester, setSemester] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -36,13 +39,14 @@ export function SectionsPage() {
 
   useEffect(() => {
     fetchFilterOptions({
-      academic_session: sessionId || undefined,
       school: schoolId || undefined,
       programme: programmeId || undefined,
+      branch: branchId || undefined,
+      academic_session: sessionId || undefined,
     })
       .then((res) => setOptions(res))
       .catch(() => {});
-  }, [sessionId, schoolId, programmeId]);
+  }, [schoolId, programmeId, branchId, sessionId]);
 
   const loadSections = useCallback(async () => {
     setLoading(true);
@@ -54,6 +58,7 @@ export function SectionsPage() {
         academic_session: sessionId || undefined,
         school: schoolId || undefined,
         programme: programmeId || undefined,
+        branch: branchId || undefined,
         semester: semester || undefined,
       });
       setRows(res.results);
@@ -63,7 +68,7 @@ export function SectionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, sessionId, schoolId, programmeId, semester]);
+  }, [page, search, sessionId, schoolId, programmeId, branchId, semester]);
 
   useEffect(() => {
     void loadSections();
@@ -87,31 +92,14 @@ export function SectionsPage() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <select
-          value={sessionId}
-          onChange={(e) => {
-            setSessionId(e.target.value);
-            setSchoolId('');
-            setProgrammeId('');
-            setSemester('');
-            setPage(1);
-          }}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-        >
-          <option value="">All Sessions</option>
-          {sessions.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <select
           value={schoolId}
           onChange={(e) => {
             setSchoolId(e.target.value);
             setProgrammeId('');
+            setBranchId('');
+            setSessionId('');
             setSemester('');
             setPage(1);
           }}
@@ -129,6 +117,8 @@ export function SectionsPage() {
           value={programmeId}
           onChange={(e) => {
             setProgrammeId(e.target.value);
+            setBranchId('');
+            setSessionId('');
             setSemester('');
             setPage(1);
           }}
@@ -138,6 +128,42 @@ export function SectionsPage() {
           {options.programmes.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={branchId}
+          onChange={(e) => {
+            setBranchId(e.target.value);
+            setSessionId('');
+            setSemester('');
+            setPage(1);
+          }}
+          disabled={!programmeId}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
+        >
+          <option value="">All Branches</option>
+          {(options.branches || []).map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={sessionId}
+          onChange={(e) => {
+            setSessionId(e.target.value);
+            setSemester('');
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+        >
+          <option value="">All Sessions</option>
+          {(options.sessions ?? sessions).map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
             </option>
           ))}
         </select>
