@@ -349,6 +349,7 @@ export interface DynamicFilterOptions {
   schools: School[];
   programmes: Programme[];
   branches?: Branch[];
+  sessions?: AcademicSession[];
   semesters: string[];
 }
 

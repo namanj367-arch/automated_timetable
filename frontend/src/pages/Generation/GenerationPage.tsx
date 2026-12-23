@@ -27,13 +27,16 @@ export function GenerationPage() {
   const [options, setOptions] = useState<DynamicFilterOptions>({
     schools: [],
     programmes: [],
+    branches: [],
+    sessions: [],
     semesters: [],
   });
   const [scopeSections, setScopeSections] = useState<Section[]>([]);
 
-  const [sessionId, setSessionId] = useState('');
   const [schoolId, setSchoolId] = useState('');
   const [programmeId, setProgrammeId] = useState('');
+  const [branchId, setBranchId] = useState('');
+  const [sessionId, setSessionId] = useState('');
   const [semester, setSemester] = useState('');
   const [configId, setConfigId] = useState('');
 
@@ -61,13 +64,14 @@ export function GenerationPage() {
 
   useEffect(() => {
     fetchFilterOptions({
-      academic_session: sessionId || undefined,
       school: schoolId || undefined,
       programme: programmeId || undefined,
+      branch: branchId || undefined,
+      academic_session: sessionId || undefined,
     })
       .then(setOptions)
       .catch(() => {});
-  }, [sessionId, schoolId, programmeId]);
+  }, [schoolId, programmeId, branchId, sessionId]);
 
   useEffect(() => {
     if (!sessionId || !programmeId || !semester) {
@@ -77,11 +81,12 @@ export function GenerationPage() {
     fetchSections({
       academic_session: sessionId,
       programme: programmeId,
+      branch: branchId || undefined,
       semester: semester === '__ALL__' ? undefined : semester,
     })
       .then((res) => setScopeSections(res.results))
       .catch(() => setScopeSections([]));
-  }, [sessionId, programmeId, semester]);
+  }, [sessionId, programmeId, branchId, semester]);
 
   const handleGenerate = async () => {
     if (!sessionId || !programmeId || !semester) {
@@ -144,40 +149,22 @@ export function GenerationPage() {
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
           <div>
-            <label className="block text-xs font-medium text-slate-600">School (Optional)</label>
+            <label className="block text-xs font-medium text-slate-600">School</label>
             <select
               value={schoolId}
               onChange={(e) => {
                 setSchoolId(e.target.value);
                 setProgrammeId('');
+                setBranchId('');
+                setSessionId('');
                 setSemester('');
               }}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
-              <option value="">All Schools</option>
+              <option value="">Select School...</option>
               {options.schools.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600">Academic Session</label>
-            <select
-              value={sessionId}
-              onChange={(e) => {
-                setSessionId(e.target.value);
-                setProgrammeId('');
-                setSemester('');
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select Session...</option>
-              {sessions.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
@@ -191,6 +178,8 @@ export function GenerationPage() {
               value={programmeId}
               onChange={(e) => {
                 setProgrammeId(e.target.value);
+                setBranchId('');
+                setSessionId('');
                 setSemester('');
               }}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -199,6 +188,46 @@ export function GenerationPage() {
               {options.programmes.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600">Branch</label>
+            <select
+              value={branchId}
+              onChange={(e) => {
+                setBranchId(e.target.value);
+                setSessionId('');
+                setSemester('');
+              }}
+              disabled={!programmeId}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
+            >
+              <option value="">All Branches</option>
+              {(options.branches || []).map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600">Academic Session</label>
+            <select
+              value={sessionId}
+              onChange={(e) => {
+                setSessionId(e.target.value);
+                setSemester('');
+              }}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="">Select Session...</option>
+              {(options.sessions ?? sessions).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
                 </option>
               ))}
             </select>
