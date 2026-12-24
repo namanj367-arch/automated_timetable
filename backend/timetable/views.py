@@ -362,30 +362,46 @@ class TimetableEntryViewSet(viewsets.ModelViewSet):
     ]
     ordering_fields = ["time_slot__day_of_week", "time_slot__slot_number"]
 
+    def _resolve_custom_subject(self, custom_subject: str) -> Subject:
+        subj = Subject.objects.filter(source="manual", subject_name__iexact=custom_subject).first()
+        if subj is None:
+            next_ext_id = (
+                Subject.objects.filter(source="manual").aggregate(m=Max("external_id"))["m"] or 0
+            ) + 1
+            code = custom_subject.upper()[:30]
+            subj = Subject.objects.create(
+                source="manual",
+                external_id=next_ext_id,
+                subject_code=code,
+                subject_name=custom_subject,
+                subject_type="Manual",
+            )
+        return subj
+
     def create(self, request, *args, **kwargs):
         data = request.data.copy()
         custom_subject = str(data.pop("custom_subject", "") or "").strip()
         if custom_subject and not data.get("subject"):
-            subj = Subject.objects.filter(source="manual", subject_name__iexact=custom_subject).first()
-            if subj is None:
-                next_ext_id = (
-                    Subject.objects.filter(source="manual").aggregate(m=Max("external_id"))["m"] or 0
-                ) + 1
-                code = custom_subject.upper()[:30]
-                subj = Subject.objects.create(
-                    source="manual",
-                    external_id=next_ext_id,
-                    subject_code=code,
-                    subject_name=custom_subject,
-                    subject_type="Manual",
-                )
-            data["subject"] = subj.id
+            data["subject"] = self._resolve_custom_subject(custom_subject).id
 
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
         self.perform_create(serializer)
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        data = request.data.copy()
+        custom_subject = str(data.pop("custom_subject", "") or "").strip()
+        if custom_subject and not data.get("subject"):
+            data["subject"] = self._resolve_custom_subject(custom_subject).id
+
+        serializer = self.get_serializer(instance, data=data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(serializer.data)
 
     def perform_create(self, serializer):
         entry = serializer.save()
@@ -401,13 +417,37 @@ class TimetableEntryViewSet(viewsets.ModelViewSet):
             ),
         )
 
+    def perform_update(self, serializer):
+        entry = serializer.save()
+        validate_timetable(entry.timetable)
+        user = self.request.user if self.request.user and self.request.user.is_authenticated else None
+        TimetableChangeLog.objects.create(
+            timetable=entry.timetable,
+            action="manual_edit",
+            actor=user,
+            description=(
+                f"Updated slot to {entry.subject.subject_code} ({entry.faculty.name}) for "
+                f"Section {entry.section.section_name} at {entry.time_slot} in {entry.classroom.name}."
+            ),
+        )
+
     def perform_destroy(self, instance):
         tt = instance.timetable
-        desc = (
-            f"Removed {instance.subject.subject_code} ({instance.faculty.name}) from "
-            f"Section {instance.section.section_name} at {instance.time_slot}."
-        )
-        instance.delete()
+        remove_block = str(self.request.query_params.get("remove_block", "")).lower() == "true"
+        if remove_block and instance.block_group_id:
+            count = TimetableEntry.objects.filter(
+                timetable=tt, block_group_id=instance.block_group_id
+            ).delete()[0]
+            desc = (
+                f"Removed practical block ({count} periods) of {instance.subject.subject_code} "
+                f"({instance.faculty.name}) from Section {instance.section.section_name}."
+            )
+        else:
+            desc = (
+                f"Removed {instance.subject.subject_code} ({instance.faculty.name}) from "
+                f"Section {instance.section.section_name} at {instance.time_slot}."
+            )
+            instance.delete()
         validate_timetable(tt)
         user = self.request.user if self.request.user and self.request.user.is_authenticated else None
         TimetableChangeLog.objects.create(
