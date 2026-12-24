@@ -139,9 +139,13 @@ class MasterAndIntegrationApiTests(APITestCase):
         )
         self.assertEqual(bad_cfg.status_code, status.HTTP_400_BAD_REQUEST)
 
+        from master.models import School
+
+        school = School.objects.create(source="auth", external_id=9901, name="Test School")
         good_cfg = self.client.post(
             reverse("timetable-configuration-list"),
             {
+                "school": school.id,
                 "name": "Default Rules",
                 "period_duration_minutes": 50,
                 "lunch_start_time": time(12, 40).isoformat(),
@@ -304,7 +308,11 @@ class DynamicEndToEndAdaptationTests(APITestCase):
             {"name": "DYN-101", "room_type": "classroom", "capacity": 50},
             format="json",
         )
+        from master.models import School
+
+        dyn_school = School.objects.get(name="Dynamic School")
         cfg = TimetableConfiguration.objects.create(
+            school=dyn_school,
             name="E2E Config",
             period_duration_minutes=50,
             lunch_start_time=time(12, 40),

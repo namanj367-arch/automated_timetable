@@ -152,8 +152,13 @@ export interface Classroom {
 
 export interface TimetableConfiguration {
   id: number;
+  school: number;
+  school_name?: string;
+  school_short_form?: string;
   name: string;
   working_days: number[];
+  day_start_time: string;
+  day_end_time: string;
   period_duration_minutes: number;
   lunch_start_time: string;
   lunch_end_time: string;

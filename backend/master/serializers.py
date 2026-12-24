@@ -285,12 +285,20 @@ class ClassroomSerializer(serializers.ModelSerializer):
 
 
 class TimetableConfigurationSerializer(serializers.ModelSerializer):
+    school_name = serializers.CharField(source="school.name", read_only=True)
+    school_short_form = serializers.CharField(source="school.short_form", read_only=True)
+
     class Meta:
         model = TimetableConfiguration
         fields = [
             "id",
+            "school",
+            "school_name",
+            "school_short_form",
             "name",
             "working_days",
+            "day_start_time",
+            "day_end_time",
             "period_duration_minutes",
             "lunch_start_time",
             "lunch_end_time",
@@ -303,10 +311,18 @@ class TimetableConfigurationSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
+        day_start = attrs.get("day_start_time") or getattr(self.instance, "day_start_time", None)
+        day_end = attrs.get("day_end_time") or getattr(self.instance, "day_end_time", None)
         lunch_start = attrs.get("lunch_start_time") or getattr(self.instance, "lunch_start_time", None)
         lunch_end = attrs.get("lunch_end_time") or getattr(self.instance, "lunch_end_time", None)
+        if day_start and day_end and day_start >= day_end:
+            raise serializers.ValidationError("day_start_time must be earlier than day_end_time.")
         if lunch_start and lunch_end and lunch_start >= lunch_end:
             raise serializers.ValidationError("lunch_start_time must be earlier than lunch_end_time.")
+        if day_start and lunch_start and lunch_start < day_start:
+            raise serializers.ValidationError("lunch_start_time must not be earlier than day_start_time.")
+        if day_end and lunch_end and lunch_end > day_end:
+            raise serializers.ValidationError("lunch_end_time must not be later than day_end_time.")
         return attrs
 
 

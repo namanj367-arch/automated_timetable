@@ -155,6 +155,16 @@ export function TimeSlotsPage() {
   }, [configId]);
 
   useEffect(() => {
+    const activeSchoolId = subTab === 'requirements' ? reqSchoolId : subTab === 'combined' ? combSchoolId : '';
+    if (!activeSchoolId) return;
+    const match = configs.find((c) => String(c.school) === activeSchoolId);
+    if (match && String(match.id) !== configId) {
+      setConfigId(String(match.id));
+      setSearchParams({ configuration: String(match.id) });
+    }
+  }, [subTab, reqSchoolId, combSchoolId, configs, configId, setSearchParams]);
+
+  useEffect(() => {
     void loadSlots();
   }, [loadSlots]);
 
@@ -166,7 +176,7 @@ export function TimeSlotsPage() {
       academic_session: reqSessionId || undefined,
     })
       .then(setFilterOpts)
-      .catch(() => {});
+      .catch(() => { });
   }, [reqSchoolId, reqProgrammeId, reqBranchId, reqSessionId]);
 
   const loadRequirements = useCallback(async () => {
@@ -205,7 +215,7 @@ export function TimeSlotsPage() {
       academic_session: combSessionId || undefined,
     })
       .then(setCombFilterOpts)
-      .catch(() => {});
+      .catch(() => { });
   }, [combSchoolId, combProgrammeId, combBranchId, combSessionId]);
 
   const loadCombinedData = useCallback(async () => {
@@ -256,6 +266,13 @@ export function TimeSlotsPage() {
   }, [subTab, loadRequirements, loadSectionRooms, loadCombinedData, loadAvailabilities]);
 
   const activeConfig = configs.find((c) => String(c.id) === configId) || null;
+
+  useEffect(() => {
+    if (activeConfig) {
+      setDayStart(activeConfig.day_start_time.slice(0, 5));
+      setDayEnd(activeConfig.day_end_time.slice(0, 5));
+    }
+  }, [activeConfig]);
 
   const handleGenerateSlots = async () => {
     if (!configId) return;
@@ -519,9 +536,8 @@ export function TimeSlotsPage() {
               key={key}
               type="button"
               onClick={() => setSubTab(key)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium ${
-                subTab === key ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium ${subTab === key ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
             >
               {label}
             </button>
@@ -539,6 +555,9 @@ export function TimeSlotsPage() {
           <option value="">Select Configuration...</option>
           {configs.map((c) => (
             <option key={c.id} value={c.id}>
+              {c.school_short_form || c.school_name
+                ? `[${c.school_short_form || c.school_name}] `
+                : ''}
               {c.name} ({c.period_duration_minutes}m | Lunch {c.lunch_start_time}–{c.lunch_end_time})
             </option>
           ))}
@@ -633,11 +652,10 @@ export function TimeSlotsPage() {
                         <button
                           type="button"
                           onClick={() => void handleToggleSlot(s)}
-                          className={`rounded-md px-2 py-0.5 text-xs font-medium ${
-                            s.is_active
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-slate-100 text-slate-500'
-                          }`}
+                          className={`rounded-md px-2 py-0.5 text-xs font-medium ${s.is_active
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-500'
+                            }`}
                         >
                           {s.is_active ? 'Active' : 'Disabled'}
                         </button>
@@ -794,11 +812,10 @@ export function TimeSlotsPage() {
               return (
                 <div className="space-y-3">
                   <div
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium ${
-                      overLimit
-                        ? 'border-red-200 bg-red-50 text-red-800'
-                        : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    }`}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium ${overLimit
+                      ? 'border-red-200 bg-red-50 text-red-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      }`}
                   >
                     <span>
                       Weekly Workload (filtered view): <strong>{totalWeeklyPeriods} periods/wk</strong>{' '}
@@ -1035,11 +1052,10 @@ export function TimeSlotsPage() {
                               {cand.mappings.map((m) => (
                                 <label
                                   key={m.id}
-                                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 cursor-pointer ${
-                                    m.already_combined
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
-                                  }`}
+                                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 cursor-pointer ${m.already_combined
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                    : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                                    }`}
                                 >
                                   <input
                                     type="checkbox"

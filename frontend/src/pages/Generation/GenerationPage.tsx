@@ -63,6 +63,16 @@ export function GenerationPage() {
   }, []);
 
   useEffect(() => {
+    const selectedProg = options.programmes.find((p) => String(p.id) === programmeId);
+    const resolvedSchoolId = schoolId || (selectedProg?.school ? String(selectedProg.school) : '');
+    if (!resolvedSchoolId) return;
+    const match = configs.find((c) => String(c.school) === resolvedSchoolId);
+    if (match) {
+      setConfigId(String(match.id));
+    }
+  }, [schoolId, programmeId, options.programmes, configs]);
+
+  useEffect(() => {
     fetchFilterOptions({
       school: schoolId || undefined,
       programme: programmeId || undefined,
@@ -261,12 +271,17 @@ export function GenerationPage() {
               onChange={(e) => setConfigId(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
-              <option value="">Default Config</option>
-              {configs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
+              <option value="">Auto (School / Default Config)</option>
+              {configs
+                .filter((c) => !schoolId || String(c.school) === schoolId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.school_short_form || c.school_name
+                      ? `[${c.school_short_form || c.school_name}] `
+                      : ''}
+                    {c.name}
+                  </option>
+                ))}
             </select>
           </div>
         </div>

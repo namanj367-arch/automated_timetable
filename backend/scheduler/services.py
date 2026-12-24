@@ -193,14 +193,23 @@ def generate_timetable_for_scope(
     from scheduler.generator import TimetableGenerator
 
     session = AcademicSession.objects.get(pk=academic_session_id)
-    programme = Programme.objects.get(pk=programme_id)
+    programme = Programme.objects.select_related("school").get(pk=programme_id)
     if configuration_id is not None:
-        config = TimetableConfiguration.objects.get(pk=configuration_id)
+        config = TimetableConfiguration.objects.select_related("school").get(pk=configuration_id)
+        if programme.school_id and config.school_id != programme.school_id:
+            raise ValueError(
+                f"Configuration '{config.name}' belongs to {config.school.name}, "
+                f"not {programme.school.name}."
+            )
     else:
-        config = (
-            TimetableConfiguration.objects.filter(is_default=True).first()
-            or TimetableConfiguration.objects.first()
-        )
+        config = None
+        if programme.school_id:
+            config = TimetableConfiguration.objects.filter(school_id=programme.school_id).first()
+        if config is None:
+            config = (
+                TimetableConfiguration.objects.filter(is_default=True).first()
+                or TimetableConfiguration.objects.first()
+            )
         if config is None:
             raise ValueError("No TimetableConfiguration exists in the database.")
 
