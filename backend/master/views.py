@@ -207,6 +207,66 @@ class ClassroomViewSet(viewsets.ModelViewSet):
     search_fields = ["name", "building"]
     ordering_fields = ["name", "capacity"]
 
+    @action(detail=False, methods=["get"], url_path="export-excel")
+    def export_excel(self, request):
+        """Export all matching classrooms and laboratories as an .xlsx Excel workbook."""
+        import io
+        import openpyxl
+        from django.http import HttpResponse
+
+        qs = self.filter_queryset(self.get_queryset()).order_by("room_type", "building", "name")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Classrooms & Labs"
+
+        headers = [
+            "name",
+            "building",
+            "room_type",
+            "capacity",
+            "computer_count",
+            "has_ac",
+            "is_active",
+        ]
+        ws.append(headers)
+
+        for room in qs:
+            ws.append(
+                [
+                    room.name,
+                    room.building or "",
+                    room.room_type,
+                    room.capacity,
+                    room.computer_count if room.computer_count is not None else "",
+                    "Yes" if room.has_ac else "No",
+                    "Yes" if room.is_active else "No",
+                ]
+            )
+
+        # Auto-size columns reasonably for readability
+        for col_idx, col_cells in enumerate(ws.columns, start=1):
+            max_len = max((len(str(c.value or "")) for c in col_cells), default=10)
+            ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = min(
+                max(max_len + 3, 12), 40
+            )
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+
+        room_type_param = request.query_params.get("room_type")
+        filename = (
+            f"classrooms_{room_type_param}.xlsx"
+            if room_type_param
+            else "classrooms_and_labs.xlsx"
+        )
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
     @action(
         detail=False,
         methods=["post"],

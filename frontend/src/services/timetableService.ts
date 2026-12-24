@@ -114,3 +114,23 @@ export async function createTimetableEntry(payload: {
   return data;
 }
 
+export async function updateTimetableEntry(
+  id: number,
+  payload: {
+    subject?: number;
+    custom_subject?: string;
+    faculty?: number;
+    classroom?: number;
+    session_type?: 'theory' | 'practical' | 'tutorial';
+  },
+): Promise<TimetableEntry> {
+  const { data } = await apiClient.patch<TimetableEntry>(`/timetable/entries/${id}/`, payload);
+  return data;
+}
+
+export async function deleteTimetableEntry(id: number, removeBlock = false): Promise<void> {
+  await apiClient.delete(`/timetable/entries/${id}/`, {
+    params: removeBlock ? { remove_block: 'true' } : undefined,
+  });
+}
+

@@ -12,6 +12,7 @@ import {
   Printer,
   ShieldCheck,
   Trash2,
+  Undo2,
 } from 'lucide-react';
 import { EmptyState } from '../../components/common/EmptyState';
 import { ErrorBanner } from '../../components/common/ErrorBanner';
@@ -24,11 +25,13 @@ import { fetchTimeSlots } from '../../services/masterService';
 import {
   createTimetableEntry,
   deleteTimetable,
+  deleteTimetableEntry,
   fetchSlotOptions,
   fetchTimetableEntries,
   fetchTimetableHistory,
   fetchTimetables,
   publishTimetable,
+  updateTimetableEntry,
   type SlotOptionsResponse,
 } from '../../services/timetableService';
 import type {
@@ -68,8 +71,9 @@ export function TimetableViewerPage() {
     generation_runs: TimetableGenerationRun[];
   } | null>(null);
 
-  // Click-to-Assign modal state
+  // Click-to-Assign / Edit / Remove modal state
   const [assignSlot, setAssignSlot] = useState<TimeSlot | null>(null);
+  const [editingEntry, setEditingEntry] = useState<TimetableEntry | null>(null);
   const [slotOptions, setSlotOptions] = useState<SlotOptionsResponse | null>(null);
   const [assignSubjectId, setAssignSubjectId] = useState('');
   const [assignCustomSubject, setAssignCustomSubject] = useState('');
@@ -78,6 +82,8 @@ export function TimetableViewerPage() {
   const [assignType, setAssignType] = useState<'theory' | 'practical' | 'tutorial'>('theory');
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignSaving, setAssignSaving] = useState(false);
+  const [assignRemoving, setAssignRemoving] = useState(false);
+  const [lastAssignedEntryId, setLastAssignedEntryId] = useState<number | null>(null);
 
   const loadTimetables = useCallback(async () => {
     setLoadingList(true);
@@ -182,6 +188,7 @@ export function TimetableViewerPage() {
 
   const openAssignModal = async (slot: TimeSlot) => {
     if (!activeTimetable || !entityFilter) return;
+    setEditingEntry(null);
     setAssignSlot(slot);
     setSlotOptions(null);
     setAssignSubjectId('');
@@ -205,12 +212,80 @@ export function TimetableViewerPage() {
     }
   };
 
+  const openEditModal = async (entry: TimetableEntry) => {
+    if (!activeTimetable) return;
+    const matchedSlot = slots.find((s) => s.id === entry.time_slot) || {
+      id: entry.time_slot,
+      configuration: activeTimetable.configuration,
+      day_of_week: entry.day_of_week,
+      day_name: entry.day_name,
+      slot_number: entry.slot_number,
+      start_time: entry.start_time,
+      end_time: entry.end_time,
+      is_lunch_break: false,
+      is_active: true,
+    };
+    setEditingEntry(entry);
+    setAssignSlot(matchedSlot);
+    setSlotOptions(null);
+    setAssignSubjectId(String(entry.subject));
+    setAssignCustomSubject('');
+    setAssignFacultyId(String(entry.faculty));
+    setAssignRoomId(String(entry.classroom));
+    setAssignType(entry.session_type);
+    setAssignLoading(true);
+    setError(null);
+    try {
+      const opts = await fetchSlotOptions(activeTimetable.id, entry.time_slot, entry.section);
+      // Ensure the currently assigned subject, faculty, and room stay selectable
+      const hasFaculty = opts.free_faculty.some((f) => f.id === entry.faculty);
+      const hasRoom = opts.free_classrooms.some((r) => r.id === entry.classroom);
+      const hasSubject = opts.subjects.some((s) => s.id === entry.subject);
+      setSlotOptions({
+        subjects: hasSubject
+          ? opts.subjects
+          : [
+              {
+                id: entry.subject,
+                subject_code: entry.subject_code,
+                subject_name: entry.subject_name,
+                subject_type: 'Current',
+                mapped_faculty_id: entry.faculty,
+                mapped_faculty_name: entry.faculty_name,
+                mapped_faculty_is_free: true,
+              },
+              ...opts.subjects,
+            ],
+        free_faculty: hasFaculty
+          ? opts.free_faculty
+          : [{ id: entry.faculty, name: `${entry.faculty_name} (Current)`, kind: '' }, ...opts.free_faculty],
+        free_classrooms: hasRoom
+          ? opts.free_classrooms
+          : [
+              {
+                id: entry.classroom,
+                name: `${entry.classroom_name} (Current)`,
+                room_type: entry.classroom_type,
+                capacity: 0,
+              },
+              ...opts.free_classrooms,
+            ],
+      });
+    } catch (err) {
+      setError(extractApiError(err).message);
+      setAssignSlot(null);
+      setEditingEntry(null);
+    } finally {
+      setAssignLoading(false);
+    }
+  };
+
   const handleAssignSubmit = async () => {
     const isCustom = assignSubjectId === '__CUSTOM__';
     if (
       !activeTimetable ||
       !assignSlot ||
-      !entityFilter ||
+      (!editingEntry && !entityFilter) ||
       (!isCustom && !assignSubjectId) ||
       (isCustom && !assignCustomSubject.trim()) ||
       !assignFacultyId ||
@@ -223,24 +298,80 @@ export function TimetableViewerPage() {
     setError(null);
     setActionMsg(null);
     try {
-      await createTimetableEntry({
-        timetable: activeTimetable.id,
-        section: Number(entityFilter),
-        subject: isCustom ? undefined : Number(assignSubjectId),
-        custom_subject: isCustom ? assignCustomSubject.trim() : undefined,
-        faculty: Number(assignFacultyId),
-        classroom: Number(assignRoomId),
-        time_slot: assignSlot.id,
-        session_type: assignType,
-      });
+      if (editingEntry) {
+        await updateTimetableEntry(editingEntry.id, {
+          subject: isCustom ? undefined : Number(assignSubjectId),
+          custom_subject: isCustom ? assignCustomSubject.trim() : undefined,
+          faculty: Number(assignFacultyId),
+          classroom: Number(assignRoomId),
+          session_type: assignType,
+        });
+        setLastAssignedEntryId(null);
+        setActionMsg('Updated class assignment.');
+      } else {
+        const created = await createTimetableEntry({
+          timetable: activeTimetable.id,
+          section: Number(entityFilter),
+          subject: isCustom ? undefined : Number(assignSubjectId),
+          custom_subject: isCustom ? assignCustomSubject.trim() : undefined,
+          faculty: Number(assignFacultyId),
+          classroom: Number(assignRoomId),
+          time_slot: assignSlot.id,
+          session_type: assignType,
+        });
+        setLastAssignedEntryId(created.id);
+        setActionMsg('Assigned class to free slot.');
+      }
       setAssignSlot(null);
-      setActionMsg('Assigned class to free slot.');
+      setEditingEntry(null);
       await loadTimetables();
       await loadEntriesAndSlots();
     } catch (err) {
       setError(extractApiError(err).message);
     } finally {
       setAssignSaving(false);
+    }
+  };
+
+  const handleRemoveEntry = async () => {
+    if (!editingEntry) return;
+    const isBlock = Boolean(editingEntry.is_practical_block && editingEntry.block_group_id);
+    const label = isBlock
+      ? `Remove the entire practical block for ${editingEntry.subject_name} (${editingEntry.subject_code})?`
+      : `Remove ${editingEntry.subject_name} (${editingEntry.subject_code}) from this slot?`;
+    if (!window.confirm(label)) return;
+
+    setAssignRemoving(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      await deleteTimetableEntry(editingEntry.id, isBlock);
+      if (lastAssignedEntryId === editingEntry.id) {
+        setLastAssignedEntryId(null);
+      }
+      setAssignSlot(null);
+      setEditingEntry(null);
+      setActionMsg(isBlock ? 'Removed practical block from timetable.' : 'Removed class assignment from slot.');
+      await loadTimetables();
+      await loadEntriesAndSlots();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setAssignRemoving(false);
+    }
+  };
+
+  const handleUndoLastAssign = async () => {
+    if (!lastAssignedEntryId) return;
+    setError(null);
+    try {
+      await deleteTimetableEntry(lastAssignedEntryId);
+      setLastAssignedEntryId(null);
+      setActionMsg('Undid last class assignment.');
+      await loadTimetables();
+      await loadEntriesAndSlots();
+    } catch (err) {
+      setError(extractApiError(err).message);
     }
   };
 
@@ -491,8 +622,18 @@ export function TimetableViewerPage() {
 
       {error && <ErrorBanner message={error} />}
       {actionMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
-          {actionMsg}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800 print:hidden">
+          <span>{actionMsg}</span>
+          {lastAssignedEntryId !== null && (
+            <button
+              type="button"
+              onClick={() => void handleUndoLastAssign()}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              Undo
+            </button>
+          )}
         </div>
       )}
 
@@ -850,6 +991,11 @@ export function TimetableViewerPage() {
                   ? (slot) => void openAssignModal(slot)
                   : undefined
               }
+              onEntryClick={
+                viewMode === 'section' && entityFilter && activeTimetable.status !== 'published'
+                  ? (entry) => void openEditModal(entry)
+                  : undefined
+              }
             />
           )}
         </>
@@ -859,10 +1005,15 @@ export function TimetableViewerPage() {
         open={assignSlot !== null}
         title={
           assignSlot && activeSectionMeta
-            ? `Assign Class — Section ${activeSectionMeta.name} · ${assignSlot.day_name} P${assignSlot.slot_number} (${assignSlot.start_time.slice(0, 5)}–${assignSlot.end_time.slice(0, 5)})`
-            : 'Assign Class to Free Slot'
+            ? `${editingEntry ? 'Edit / Remove Class' : 'Assign Class'} — Section ${activeSectionMeta.name} · ${assignSlot.day_name} P${assignSlot.slot_number} (${assignSlot.start_time.slice(0, 5)}–${assignSlot.end_time.slice(0, 5)})`
+            : editingEntry
+              ? 'Edit / Remove Class'
+              : 'Assign Class to Free Slot'
         }
-        onClose={() => setAssignSlot(null)}
+        onClose={() => {
+          setAssignSlot(null);
+          setEditingEntry(null);
+        }}
       >
         {assignLoading ? (
           <LoadingState message="Checking free faculty & rooms..." />
@@ -968,27 +1119,50 @@ export function TimetableViewerPage() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setAssignSlot(null)}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={
-                  assignSaving ||
-                  (assignSubjectId === '__CUSTOM__' ? !assignCustomSubject.trim() : !assignSubjectId) ||
-                  !assignFacultyId ||
-                  !assignRoomId
-                }
-                onClick={() => void handleAssignSubmit()}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {assignSaving ? 'Saving...' : 'Assign & Save'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div>
+                {editingEntry && (
+                  <button
+                    type="button"
+                    disabled={assignRemoving || assignSaving}
+                    onClick={() => void handleRemoveEntry()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    {assignRemoving
+                      ? 'Removing...'
+                      : editingEntry.is_practical_block && editingEntry.block_group_id
+                        ? 'Remove Block'
+                        : 'Remove Class'}
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignSlot(null);
+                    setEditingEntry(null);
+                  }}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    assignSaving ||
+                    assignRemoving ||
+                    (assignSubjectId === '__CUSTOM__' ? !assignCustomSubject.trim() : !assignSubjectId) ||
+                    !assignFacultyId ||
+                    !assignRoomId
+                  }
+                  onClick={() => void handleAssignSubmit()}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {assignSaving ? 'Saving...' : editingEntry ? 'Save Changes' : 'Assign & Save'}
+                </button>
+              </div>
             </div>
           </div>
         ) : null}

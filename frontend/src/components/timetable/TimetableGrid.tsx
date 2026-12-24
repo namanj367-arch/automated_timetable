@@ -7,6 +7,7 @@ interface TimetableGridProps {
   dayFilter?: number | null;
   showSectionLabel?: boolean;
   onEmptyCellClick?: (slot: TimeSlot) => void;
+  onEntryClick?: (entry: TimetableEntry) => void;
 }
 
 const DAY_SHORT: Record<number, string> = {
@@ -38,6 +39,7 @@ export function TimetableGrid({
   dayFilter = null,
   showSectionLabel = false,
   onEmptyCellClick,
+  onEntryClick,
 }: TimetableGridProps) {
   if (entries.length === 0 && slots.length === 0) {
     return (
@@ -191,9 +193,27 @@ export function TimetableGrid({
                       {cellEntries.map((entry) => (
                         <div
                           key={entry.id}
+                          role={onEntryClick ? 'button' : undefined}
+                          tabIndex={onEntryClick ? 0 : undefined}
+                          onClick={onEntryClick ? () => onEntryClick(entry) : undefined}
+                          onKeyDown={
+                            onEntryClick
+                              ? (ev) => {
+                                  if (ev.key === 'Enter' || ev.key === ' ') {
+                                    ev.preventDefault();
+                                    onEntryClick(entry);
+                                  }
+                                }
+                              : undefined
+                          }
+                          title={onEntryClick ? 'Click to edit or remove class' : undefined}
                           className={`flex h-full min-h-[76px] flex-col justify-between print:min-h-[54px] ${
                             cellEntries.length > 1
                               ? 'rounded border border-slate-200 bg-slate-50/70 p-1.5'
+                              : ''
+                          } ${
+                            onEntryClick
+                              ? 'cursor-pointer rounded transition hover:bg-indigo-50/60 hover:ring-1 hover:ring-indigo-300 print:cursor-default print:hover:bg-transparent print:hover:ring-0'
                               : ''
                           }`}
                         >

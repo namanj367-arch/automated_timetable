@@ -8,6 +8,7 @@ import { extractApiError } from '../../services/api';
 import {
   createClassroom,
   deleteClassroom,
+  exportClassroomsExcel,
   fetchClassrooms,
   importClassroomsExcel,
   updateClassroom,
@@ -36,6 +37,7 @@ export function ClassroomsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
   const { register, handleSubmit, reset, watch } = useForm<ClassroomFormValues>({
@@ -171,6 +173,26 @@ export function ClassroomsPage() {
     URL.revokeObjectURL(url);
   };
 
+  const handleExportExcel = async () => {
+    setExporting(true);
+    setError(null);
+    try {
+      const blob = await exportClassroomsExcel({
+        room_type: roomTypeFilter || undefined,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = roomTypeFilter ? `classrooms_${roomTypeFilter}.xlsx` : 'classrooms_and_labs.xlsx';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const columns: Column<Classroom>[] = [
     { key: 'name', header: 'Room / Lab', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
     { key: 'building', header: 'Building', render: (r) => r.building || '—' },
@@ -237,6 +259,15 @@ export function ClassroomsPage() {
             <option value="seminar_hall">Seminar Hall</option>
             <option value="auditorium">Auditorium</option>
           </select>
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            disabled={exporting || totalCount === 0}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            {exporting ? 'Exporting...' : 'Export Excel'}
+          </button>
           <button
             type="button"
             onClick={() => {

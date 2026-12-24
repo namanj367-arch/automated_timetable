@@ -166,6 +166,14 @@ export async function importClassroomsExcel(file: File): Promise<{
   return data;
 }
 
+export async function exportClassroomsExcel(params?: ListParams): Promise<Blob> {
+  const { data } = await apiClient.get('/master/classrooms/export-excel/', {
+    params: cleanParams(params),
+    responseType: 'blob',
+  });
+  return data;
+}
+
 export async function fetchConfigurations(
   params?: ListParams,
 ): Promise<PaginatedResponse<TimetableConfiguration>> {
