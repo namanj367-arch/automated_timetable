@@ -427,8 +427,15 @@ def default_working_days() -> list[int]:
 class TimetableConfiguration(TimestampedModel):
     """Configurable university scheduling rules stored in the database."""
 
+    school = models.OneToOneField(
+        School,
+        on_delete=models.CASCADE,
+        related_name="configuration",
+    )
     name = models.CharField(max_length=100, unique=True)
     working_days = models.JSONField(default=default_working_days)
+    day_start_time = models.TimeField(default=time(9, 20))
+    day_end_time = models.TimeField(default=time(17, 0))
     period_duration_minutes = models.PositiveIntegerField(default=50)
     lunch_start_time = models.TimeField(default=time(12, 40))
     lunch_end_time = models.TimeField(default=time(13, 40))

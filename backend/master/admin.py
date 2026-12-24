@@ -138,13 +138,16 @@ class ClassroomAdmin(admin.ModelAdmin):
 @admin.register(TimetableConfiguration)
 class TimetableConfigurationAdmin(admin.ModelAdmin):
     list_display = (
+        "school",
         "name",
+        "day_start_time",
+        "day_end_time",
         "period_duration_minutes",
         "lunch_start_time",
         "lunch_end_time",
         "is_default",
     )
-    list_filter = ("is_default",)
+    list_filter = ("school", "is_default")
 
 
 @admin.register(TimeSlot)

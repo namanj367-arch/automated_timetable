@@ -371,16 +371,16 @@ class ClassroomViewSet(viewsets.ModelViewSet):
 
 class TimetableConfigurationViewSet(viewsets.ModelViewSet):
     permission_classes = [IsManagerOrReadOnly]
-    queryset = TimetableConfiguration.objects.all()
+    queryset = TimetableConfiguration.objects.select_related("school").all()
     serializer_class = TimetableConfigurationSerializer
-    filterset_fields = ["is_default"]
-    search_fields = ["name"]
+    filterset_fields = ["is_default", "school"]
+    search_fields = ["name", "school__name", "school__short_form"]
 
     @action(detail=True, methods=["post"], url_path="generate-slots")
     def generate_slots(self, request, pk=None):
         config = self.get_object()
-        day_start = request.data.get("day_start", "09:20")
-        day_end = request.data.get("day_end", "17:00")
+        day_start = request.data.get("day_start") or config.day_start_time.strftime("%H:%M")
+        day_end = request.data.get("day_end") or config.day_end_time.strftime("%H:%M")
         overwrite = bool(request.data.get("overwrite", False))
         try:
             slots = generate_time_slots_for_configuration(

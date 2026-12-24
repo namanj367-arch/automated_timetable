@@ -36,7 +36,9 @@ class SchedulingInfrastructureTests(APITestCase):
         admin_user.groups.add(admin_group)
         self.client.force_authenticate(user=admin_user)
 
+        self.school = School.objects.create(source="auth", external_id=9001, name="Test Sched School")
         self.config = TimetableConfiguration.objects.create(
+            school=self.school,
             name="Standard 50m",
             working_days=[0, 1, 2, 3, 4],
             period_duration_minutes=50,
@@ -120,7 +122,9 @@ class TimetableGenerationEngineTests(APITestCase):
         admin_user.groups.add(admin_group)
         self.client.force_authenticate(user=admin_user)
 
+        self.school = School.objects.create(source="auth", external_id=1, name="Engineering")
         self.config = TimetableConfiguration.objects.create(
+            school=self.school,
             name="Uni 50m",
             working_days=[0, 1, 2, 3, 4],
             period_duration_minutes=50,
@@ -131,7 +135,6 @@ class TimetableGenerationEngineTests(APITestCase):
         )
         generate_time_slots_for_configuration(self.config, "09:20", "17:00", overwrite=True)
 
-        self.school = School.objects.create(source="auth", external_id=1, name="Engineering")
         self.prog1 = Programme.objects.create(name="B.Tech CSE", school=self.school)
         self.prog2 = Programme.objects.create(name="BCA", school=self.school)
         self.session = AcademicSession.objects.create(name="2099-00")
