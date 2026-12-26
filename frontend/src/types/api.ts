@@ -51,6 +51,7 @@ export interface Faculty {
   school_name: string | null;
   external_school_id: number | null;
   external_school_name: string;
+  teaching_schools?: { id: number; name: string; short_form: string }[];
   raw_data?: Record<string, unknown>;
 }
 
@@ -128,6 +129,11 @@ export interface FacultyMapping {
   subject_code: string;
   subject_name: string;
   subject_type: string;
+  school: number | null;
+  school_name: string | null;
+  school_short_form?: string;
+  external_school_id: number | null;
+  external_school_name: string;
   section: number | null;
   section_name: string | null;
   semester: string | null;

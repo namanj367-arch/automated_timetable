@@ -117,12 +117,19 @@ class AcademicSessionViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class FacultyViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = Faculty.objects.select_related("school").all()
+    queryset = Faculty.objects.select_related("school").prefetch_related("faculty_mappings__school").all()
     serializer_class = FacultySerializer
     detail_serializer_class = FacultyDetailSerializer
-    filterset_fields = ["school", "kind"]
-    search_fields = ["name", "registration_no", "external_school_name"]
+    filterset_fields = ["kind"]
+    search_fields = ["name", "registration_no", "external_school_name", "faculty_mappings__school__name"]
     ordering_fields = ["name", "external_id"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        school_id = self.request.query_params.get("school")
+        if school_id:
+            qs = qs.filter(faculty_mappings__school_id=school_id).distinct()
+        return qs
 
 
 class SectionViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
@@ -171,6 +178,7 @@ class FacultyMappingViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet
         "academic_session",
         "faculty",
         "subject",
+        "school",
         "section",
     ).all()
     serializer_class = FacultyMappingSerializer
@@ -179,6 +187,7 @@ class FacultyMappingViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet
         "academic_session",
         "faculty",
         "subject",
+        "school",
         "section",
         "section__programme",
         "section__semester",
@@ -188,6 +197,9 @@ class FacultyMappingViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet
         "faculty__name",
         "subject__subject_code",
         "subject__subject_name",
+        "school__name",
+        "school__short_form",
+        "external_school_name",
         "section__section_name",
     ]
 

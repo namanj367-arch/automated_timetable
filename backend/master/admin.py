@@ -119,13 +119,14 @@ class FacultyMappingAdmin(ImportedMasterAdmin):
     list_display = (
         "faculty",
         "subject",
+        "school",
         "section",
         "academic_session",
         "sub_section_name",
         "relationship_status",
     )
-    search_fields = ("faculty__name", "subject__subject_code", "section__section_name")
-    list_filter = ("academic_session", "relationship_status")
+    search_fields = ("faculty__name", "subject__subject_code", "section__section_name", "school__name")
+    list_filter = ("academic_session", "school", "relationship_status")
 
 
 @admin.register(Classroom)

@@ -97,6 +97,7 @@ class AcademicSessionSerializer(serializers.ModelSerializer):
 
 class FacultySerializer(serializers.ModelSerializer):
     school_name = serializers.CharField(source="school.name", read_only=True, default=None)
+    teaching_schools = serializers.SerializerMethodField()
 
     class Meta:
         model = Faculty
@@ -110,7 +111,19 @@ class FacultySerializer(serializers.ModelSerializer):
             "school_name",
             "external_school_id",
             "external_school_name",
+            "teaching_schools",
         ]
+
+    def get_teaching_schools(self, obj: Faculty) -> list[dict]:
+        seen: dict[int, dict] = {}
+        for mapping in obj.faculty_mappings.all():
+            if mapping.school_id and mapping.school_id not in seen:
+                seen[mapping.school_id] = {
+                    "id": mapping.school_id,
+                    "name": mapping.school.name,
+                    "short_form": mapping.school.short_form,
+                }
+        return sorted(seen.values(), key=lambda s: s["name"])
 
 
 class FacultyDetailSerializer(FacultySerializer):
@@ -229,6 +242,8 @@ class FacultyMappingSerializer(serializers.ModelSerializer):
     subject_code = serializers.CharField(source="subject.subject_code", read_only=True)
     subject_name = serializers.CharField(source="subject.subject_name", read_only=True)
     subject_type = serializers.CharField(source="subject.subject_type", read_only=True)
+    school_name = serializers.CharField(source="school.name", read_only=True, default=None)
+    school_short_form = serializers.CharField(source="school.short_form", read_only=True, default="")
     section_name = serializers.CharField(source="section.section_name", read_only=True, default=None)
     semester = serializers.CharField(source="section.semester", read_only=True, default=None)
 
@@ -246,6 +261,11 @@ class FacultyMappingSerializer(serializers.ModelSerializer):
             "subject_code",
             "subject_name",
             "subject_type",
+            "school",
+            "school_name",
+            "school_short_form",
+            "external_school_id",
+            "external_school_name",
             "section",
             "section_name",
             "semester",
