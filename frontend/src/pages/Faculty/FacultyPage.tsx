@@ -28,7 +28,7 @@ export function FacultyPage() {
   useEffect(() => {
     fetchSchools({ page: 1 })
       .then((res) => setSchools(res.results))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const loadFaculty = useCallback(async () => {
@@ -70,7 +70,28 @@ export function FacultyPage() {
     { key: 'name', header: 'Faculty Name', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
     { key: 'reg', header: 'Registration No', render: (r) => r.registration_no || '—' },
     { key: 'kind', header: 'Kind', render: (r) => r.kind || '—' },
-    { key: 'school', header: 'School', render: (r) => r.school_name || r.external_school_name || '—' },
+    {
+      key: 'school',
+      header: 'Teaching Schools',
+      render: (r) => {
+        if (r.teaching_schools && r.teaching_schools.length > 0) {
+          return (
+            <div className="flex flex-wrap gap-1">
+              {r.teaching_schools.map((s) => (
+                <span
+                  key={s.id}
+                  title={s.name}
+                  className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
+                >
+                  {s.short_form || s.name}
+                </span>
+              ))}
+            </div>
+          );
+        }
+        return r.school_name || r.external_school_name || '—';
+      },
+    },
     { key: 'ext', header: 'External ID', render: (r) => r.external_id },
     {
       key: 'allocations',
@@ -157,7 +178,8 @@ export function FacultyPage() {
                     {m.subject_code} — {m.subject_name}
                   </p>
                   <p className="text-slate-500">
-                    Section: {m.section_name || `#${m.external_section_id}`} | Sem {m.semester || '—'} | Session {m.session_name}
+                    School: {m.school_short_form || m.school_name || m.external_school_name || '—'} | Section:{' '}
+                    {m.section_name || `#${m.external_section_id}`} | Sem {m.semester || '—'} | Session {m.session_name}
                     {m.sub_section_name ? ` | Sub-section: ${m.sub_section_name}` : ''}
                   </p>
                 </div>

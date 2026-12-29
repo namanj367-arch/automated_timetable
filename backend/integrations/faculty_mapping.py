@@ -20,6 +20,30 @@ from master.models import (
 logger = logging.getLogger("integrations.faculty_mapping")
 
 
+def _resolve_mapping_school(
+    fac_data: dict[str, Any],
+    section: Section | None,
+    school_cache: dict[int, School],
+) -> tuple[School | None, int | None, str]:
+    ext_school_id = safe_int(fac_data.get("school_id"))
+    ext_school_name = fac_data.get("school_name") or ""
+
+    school = school_cache.get(ext_school_id) if ext_school_id is not None else None
+    if school is None and ext_school_id is not None:
+        school = School.objects.filter(source="auth", external_id=ext_school_id).first()
+        if school:
+            school_cache[ext_school_id] = school
+
+    if school is None and section is not None and section.school_id:
+        school = section.school
+        if ext_school_id is None:
+            ext_school_id = school.external_id
+        if not ext_school_name:
+            ext_school_name = school.name
+
+    return school, ext_school_id, ext_school_name
+
+
 def _upsert_faculty(
     fac_data: dict[str, Any],
     school_cache: dict[int, School],
@@ -32,25 +56,22 @@ def _upsert_faculty(
     if ext_id in faculty_cache:
         return faculty_cache[ext_id]
 
-    ext_school_id = safe_int(fac_data.get("school_id"))
-    school = school_cache.get(ext_school_id) if ext_school_id is not None else None
-    if school is None and ext_school_id is not None:
-        school = School.objects.filter(source="auth", external_id=ext_school_id).first()
-        if school:
-            school_cache[ext_school_id] = school
+    school, ext_school_id, ext_school_name = _resolve_mapping_school(fac_data, None, school_cache)
 
-    faculty, _ = Faculty.objects.update_or_create(
+    faculty, created = Faculty.objects.update_or_create(
         external_id=ext_id,
         defaults={
             "name": fac_data.get("name") or "",
             "registration_no": fac_data.get("registration_no") or "",
             "kind": fac_data.get("kind") or "",
-            "school": school,
-            "external_school_id": ext_school_id,
-            "external_school_name": fac_data.get("school_name") or "",
             "raw_data": fac_data,
         },
     )
+    if (created or faculty.school_id is None) and (school is not None or ext_school_id is not None):
+        faculty.school = school
+        faculty.external_school_id = ext_school_id
+        faculty.external_school_name = ext_school_name
+        faculty.save(update_fields=["school", "external_school_id", "external_school_name"])
     faculty_cache[ext_id] = faculty
     return faculty
 
@@ -145,6 +166,9 @@ def _sync_faculty_mappings_worker(sync_log: ApiSyncLog, client: ExternalApiClien
                         rel_status = FacultyMapping.STATUS_RESOLVED
 
                     sub_sec = record.get("sub_section") or {}
+                    mapping_school, mapping_ext_school_id, mapping_ext_school_name = _resolve_mapping_school(
+                        fac_data, section, school_cache
+                    )
 
                     _, created = FacultyMapping.objects.update_or_create(
                         external_id=int(ext_id),
@@ -152,6 +176,9 @@ def _sync_faculty_mappings_worker(sync_log: ApiSyncLog, client: ExternalApiClien
                             "academic_session": academic_session,
                             "faculty": faculty,
                             "subject": subject,
+                            "school": mapping_school,
+                            "external_school_id": mapping_ext_school_id,
+                            "external_school_name": mapping_ext_school_name,
                             "section": section,
                             "external_section_id": ext_section_id,
                             "sub_section_external_id": safe_int(sub_sec.get("id")),

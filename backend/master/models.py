@@ -352,6 +352,15 @@ class FacultyMapping(TimestampedModel):
         on_delete=models.PROTECT,
         related_name="faculty_mappings",
     )
+    school = models.ForeignKey(
+        School,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="faculty_mappings",
+    )
+    external_school_id = models.BigIntegerField(null=True, blank=True)
+    external_school_name = models.CharField(max_length=255, blank=True, default="")
     section = models.ForeignKey(
         Section,
         on_delete=models.SET_NULL,
@@ -376,6 +385,7 @@ class FacultyMapping(TimestampedModel):
         indexes = [
             models.Index(fields=["academic_session", "faculty"]),
             models.Index(fields=["academic_session", "section"]),
+            models.Index(fields=["academic_session", "school"]),
         ]
 
     def __str__(self) -> str:

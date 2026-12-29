@@ -265,6 +265,71 @@ class SynchronizationServiceTests(TestCase):
         self.assertEqual(FacultyMapping.objects.count(), 2)
         self.assertEqual(Section.objects.count(), 0)
 
+    def test_faculty_mapping_preserves_multiple_schools_per_faculty(self):
+        from master.models import School
+
+        school_a = School.objects.create(source="auth", external_id=101, name="School A", short_form="SA")
+        school_b = School.objects.create(source="auth", external_id=102, name="School B", short_form="SB")
+        mock_client = MagicMock(spec=ExternalApiClient)
+        records = [
+            {
+                "id": 6001,
+                "session": "2099-00",
+                "faculty": {
+                    "id": 3100,
+                    "kind": "campus",
+                    "name": "Prof. Cross School",
+                    "registration_no": "REG-CS",
+                    "school_id": 101,
+                    "school_name": "School A",
+                },
+                "subject": {
+                    "id": 4101,
+                    "source": "mis",
+                    "subject_code": "BCA-101",
+                    "subject_name": "Intro to BCA",
+                    "subject_type": "Theory",
+                },
+                "section": None,
+                "sub_section": None,
+                "student_count": 40,
+            },
+            {
+                "id": 6002,
+                "session": "2099-00",
+                "faculty": {
+                    "id": 3100,
+                    "kind": "campus",
+                    "name": "Prof. Cross School",
+                    "registration_no": "REG-CS",
+                    "school_id": 102,
+                    "school_name": "School B",
+                },
+                "subject": {
+                    "id": 4102,
+                    "source": "mis",
+                    "subject_code": "BT-101",
+                    "subject_name": "Intro to B.Tech",
+                    "subject_type": "Theory",
+                },
+                "section": None,
+                "sub_section": None,
+                "student_count": 50,
+            },
+        ]
+        mock_client.iter_pages.return_value = [
+            ApiPage(records=records, count=2, limit=500, offset=0, has_more=False)
+        ]
+
+        sync_faculty_mappings(client=mock_client)
+        self.assertEqual(Faculty.objects.count(), 1)
+        m1 = FacultyMapping.objects.get(external_id=6001)
+        m2 = FacultyMapping.objects.get(external_id=6002)
+        self.assertEqual(m1.school, school_a)
+        self.assertEqual(m1.external_school_id, 101)
+        self.assertEqual(m2.school, school_b)
+        self.assertEqual(m2.external_school_id, 102)
+
     def test_failed_api_does_not_delete_existing_records(self):
         mock_client = MagicMock(spec=ExternalApiClient)
         mock_client.iter_pages.return_value = [
