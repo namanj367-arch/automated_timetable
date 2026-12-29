@@ -288,12 +288,37 @@ export async function fetchFacultyAvailabilities(
 }
 
 export async function createFacultyAvailability(
-  payload: Omit<FacultyAvailability, 'id' | 'faculty_name' | 'session_name' | 'day_name'>,
+  payload: Omit<
+    FacultyAvailability,
+    'id' | 'faculty_name' | 'session_name' | 'day_name' | 'slot_label'
+  >,
 ): Promise<FacultyAvailability> {
   const { data } = await apiClient.post<FacultyAvailability>(
     '/master/faculty-availabilities/',
     payload,
   );
+  return data;
+}
+
+export async function applyFacultyTimeWindow(payload: {
+  faculty: number;
+  academic_session: number;
+  configuration: number;
+  days: number[];
+  mode: 'only_between' | 'unavailable_between';
+  start_time: string;
+  end_time: string;
+  reason?: string;
+}): Promise<{ blocked_slots: number; total_checked: number; reason: string }> {
+  const { data } = await apiClient.post('/master/faculty-availabilities/apply-window/', payload);
+  return data;
+}
+
+export async function clearFacultyAvailabilities(payload: {
+  faculty: number;
+  academic_session?: number;
+}): Promise<{ deleted: number }> {
+  const { data } = await apiClient.post('/master/faculty-availabilities/clear-faculty/', payload);
   return data;
 }
 
@@ -354,6 +379,63 @@ export async function fetchCombinedClassCandidates(params?: ListParams): Promise
 }> {
   const { data } = await apiClient.get<{ count: number; results: CombinedClassCandidate[] }>(
     '/master/combined-classes/candidates/',
+    { params: cleanParams(params) },
+  );
+  return data;
+}
+
+export interface SessionFacultyItem {
+  id: number;
+  name: string;
+  registration_no: string;
+  mapping_count: number;
+  combinable_count: number;
+}
+
+export async function fetchCombinedFacultyInSession(
+  academicSessionId: number | string,
+  schoolId?: number | string,
+): Promise<{ count: number; results: SessionFacultyItem[] }> {
+  const { data } = await apiClient.get<{ count: number; results: SessionFacultyItem[] }>(
+    '/master/combined-classes/faculty-in-session/',
+    {
+      params: cleanParams({
+        academic_session: academicSessionId,
+        school: schoolId || undefined,
+      }),
+    },
+  );
+  return data;
+}
+
+export interface FacultyMappingCombineItem {
+  id: number;
+  academic_session: number;
+  session_name: string;
+  programme: number;
+  programme_name: string;
+  branch_name: string;
+  semester: string;
+  section_id: number;
+  section_name: string;
+  sub_section_name: string;
+  student_count: number;
+  subject: number;
+  subject_code: string;
+  subject_name: string;
+  subject_type: string;
+  faculty: number;
+  faculty_name: string;
+  already_combined: boolean;
+}
+
+export async function fetchFacultyMappingsForCombine(params: {
+  academic_session: number | string;
+  faculty: number | string;
+  school?: number | string;
+}): Promise<{ count: number; results: FacultyMappingCombineItem[] }> {
+  const { data } = await apiClient.get<{ count: number; results: FacultyMappingCombineItem[] }>(
+    '/master/combined-classes/faculty-mappings/',
     { params: cleanParams(params) },
   );
   return data;

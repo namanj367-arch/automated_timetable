@@ -375,6 +375,7 @@ class FacultyAvailabilitySerializer(serializers.ModelSerializer):
     faculty_name = serializers.CharField(source="faculty.name", read_only=True)
     session_name = serializers.CharField(source="academic_session.name", read_only=True)
     day_name = serializers.CharField(source="get_day_of_week_display", read_only=True)
+    slot_label = serializers.SerializerMethodField()
 
     class Meta:
         model = FacultyAvailability
@@ -387,9 +388,16 @@ class FacultyAvailabilitySerializer(serializers.ModelSerializer):
             "day_of_week",
             "day_name",
             "time_slot",
+            "slot_label",
             "is_available",
             "reason",
         ]
+
+    def get_slot_label(self, obj: FacultyAvailability) -> str:
+        if obj.time_slot is None:
+            return "Whole Day"
+        s = obj.time_slot
+        return f"P{s.slot_number} ({s.start_time.strftime('%H:%M')}–{s.end_time.strftime('%H:%M')})"
 
 
 class RoomAvailabilitySerializer(serializers.ModelSerializer):
@@ -482,14 +490,18 @@ class CombinedClassGroupSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         mappings = attrs.get("mappings", [])
         faculty = attrs.get("faculty")
-        subject = attrs.get("subject")
         if len(mappings) < 2:
             raise serializers.ValidationError("Select at least 2 classes/sections to combine.")
+        semesters = set()
         for m in mappings:
             if faculty and m.faculty_id != faculty.id:
                 raise serializers.ValidationError("All selected mappings must belong to the same faculty.")
-            if subject and m.subject.subject_code != subject.subject_code:
-                raise serializers.ValidationError("All selected mappings must share the same subject code.")
+            if m.section and m.section.semester:
+                semesters.add(m.section.semester.strip().lower())
+        if len(semesters) > 1:
+            raise serializers.ValidationError(
+                "All selected classes must belong to the same semester. Different programmes are allowed, but different semesters cannot be combined."
+            )
         return attrs
 
 

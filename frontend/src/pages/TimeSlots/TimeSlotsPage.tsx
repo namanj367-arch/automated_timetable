@@ -7,7 +7,9 @@ import { LoadingState } from '../../components/common/LoadingState';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { extractApiError } from '../../services/api';
 import {
+  applyFacultyTimeWindow,
   bulkSaveSectionRooms,
+  clearFacultyAvailabilities,
   createCombinedClass,
   createFacultyAvailability,
   createRoomAvailability,
@@ -19,9 +21,11 @@ import {
   fetchClassrooms,
   fetchCombinedClassCandidates,
   fetchCombinedClasses,
+  fetchCombinedFacultyInSession,
   fetchConfigurations,
   fetchFaculty,
   fetchFacultyAvailabilities,
+  fetchFacultyMappingsForCombine,
   fetchFilterOptions,
   fetchRoomAvailabilities,
   fetchSectionRoomScope,
@@ -32,6 +36,8 @@ import {
   resetSubjectRequirements,
   updateSubjectRequirement,
   updateTimeSlot,
+  type FacultyMappingCombineItem,
+  type SessionFacultyItem,
 } from '../../services/masterService';
 import type {
   AcademicSession,
@@ -66,6 +72,7 @@ export function TimeSlotsPage() {
     schools: [],
     programmes: [],
     branches: [],
+    batches: [],
     sessions: [],
     semesters: [],
   });
@@ -73,12 +80,14 @@ export function TimeSlotsPage() {
   const [reqSessionId, setReqSessionId] = useState('');
   const [reqProgrammeId, setReqProgrammeId] = useState('');
   const [reqBranchId, setReqBranchId] = useState('');
+  const [reqBatch, setReqBatch] = useState('');
   const [reqSemester, setReqSemester] = useState('');
   const [requirements, setRequirements] = useState<SubjectRequirement[]>([]);
   const [dirtyReqIds, setDirtyReqIds] = useState<Set<number>>(new Set());
   const [savingReqs, setSavingReqs] = useState(false);
 
   const [sectionRooms, setSectionRooms] = useState<SectionRoomScopeItem[]>([]);
+  const [sectionRoomFilter, setSectionRoomFilter] = useState('');
   const [dirtySectionIds, setDirtySectionIds] = useState<Set<number>>(new Set());
   const [savingSectionRooms, setSavingSectionRooms] = useState(false);
 
@@ -92,6 +101,18 @@ export function TimeSlotsPage() {
   const [availDay, setAvailDay] = useState('0');
   const [availSlotId, setAvailSlotId] = useState('');
   const [availReason, setAvailReason] = useState('');
+
+  // Quick Faculty Time Window state (Option A: generates FacultyAvailability overrides)
+  const [winSchoolId, setWinSchoolId] = useState('');
+  const [winSessions, setWinSessions] = useState<AcademicSession[]>([]);
+  const [winSessionId, setWinSessionId] = useState('');
+  const [winFacultyId, setWinFacultyId] = useState('');
+  const [winDays, setWinDays] = useState<number[]>([0, 1, 2, 3, 4]);
+  const [winMode, setWinMode] = useState<'only_between' | 'unavailable_between'>('only_between');
+  const [winStartTime, setWinStartTime] = useState('10:30');
+  const [winEndTime, setWinEndTime] = useState('12:40');
+  const [winReason, setWinReason] = useState('');
+  const [winApplying, setWinApplying] = useState(false);
 
   // Combined Classes state (dynamically connected to Subject & FacultyMapping)
   const [combSchoolId, setCombSchoolId] = useState('');
@@ -111,6 +132,18 @@ export function TimeSlotsPage() {
   const [combSelections, setCombSelections] = useState<Record<string, number[]>>({});
   const [combinedGroups, setCombinedGroups] = useState<CombinedClassGroup[]>([]);
 
+  // Combine Classes Faculty Wise state
+  const [combFacultyWiseOpen, setCombFacultyWiseOpen] = useState(false);
+  const [fwSchoolId, setFwSchoolId] = useState('');
+  const [fwSessionId, setFwSessionId] = useState('');
+  const [fwFacultyList, setFwFacultyList] = useState<SessionFacultyItem[]>([]);
+  const [fwFacultyId, setFwFacultyId] = useState('');
+  const [fwMappings, setFwMappings] = useState<FacultyMappingCombineItem[]>([]);
+  const [fwSelectedIds, setFwSelectedIds] = useState<number[]>([]);
+  const [fwLoadingFaculty, setFwLoadingFaculty] = useState(false);
+  const [fwLoadingCourses, setFwLoadingCourses] = useState(false);
+  const [fwCombining, setFwCombining] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,7 +153,7 @@ export function TimeSlotsPage() {
     Promise.all([
       fetchConfigurations(),
       fetchAcademicSessions(),
-      fetchFaculty({ page: 1 }),
+      fetchFaculty({ page: 1, page_size: 500 }),
       fetchClassrooms({ page: 1, page_size: 500 }),
     ])
       .then(([cfgRes, sessRes, facRes, roomRes]) => {
@@ -155,14 +188,29 @@ export function TimeSlotsPage() {
   }, [configId]);
 
   useEffect(() => {
-    const activeSchoolId = subTab === 'requirements' ? reqSchoolId : subTab === 'combined' ? combSchoolId : '';
+    const activeSchoolId =
+      subTab === 'requirements'
+        ? reqSchoolId
+        : subTab === 'combined'
+          ? combSchoolId
+          : subTab === 'availability'
+            ? winSchoolId
+            : '';
     if (!activeSchoolId) return;
     const match = configs.find((c) => String(c.school) === activeSchoolId);
     if (match && String(match.id) !== configId) {
       setConfigId(String(match.id));
       setSearchParams({ configuration: String(match.id) });
     }
-  }, [subTab, reqSchoolId, combSchoolId, configs, configId, setSearchParams]);
+  }, [subTab, reqSchoolId, combSchoolId, winSchoolId, configs, configId, setSearchParams]);
+
+  useEffect(() => {
+    fetchFilterOptions({
+      school: winSchoolId || undefined,
+    })
+      .then((res) => setWinSessions(res.sessions ?? []))
+      .catch(() => {});
+  }, [winSchoolId]);
 
   useEffect(() => {
     void loadSlots();
@@ -173,11 +221,19 @@ export function TimeSlotsPage() {
       school: reqSchoolId || undefined,
       programme: reqProgrammeId || undefined,
       branch: reqBranchId || undefined,
-      academic_session: reqSessionId || undefined,
+      batch: reqBatch || undefined,
+      semester: reqSemester || undefined,
     })
-      .then(setFilterOpts)
+      .then((res) => {
+        setFilterOpts(res);
+        // Auto-select the mapped session when a Semester uniquely maps to 1 session
+        if (reqSemester && res.sessions && res.sessions.length === 1) {
+          const onlySessionId = String(res.sessions[0].id);
+          setReqSessionId((prev) => (prev === onlySessionId ? prev : onlySessionId));
+        }
+      })
       .catch(() => { });
-  }, [reqSchoolId, reqProgrammeId, reqBranchId, reqSessionId]);
+  }, [reqSchoolId, reqProgrammeId, reqBranchId, reqBatch, reqSemester]);
 
   const loadRequirements = useCallback(async () => {
     try {
@@ -239,6 +295,125 @@ export function TimeSlotsPage() {
     }
   }, [combSessionId, combProgrammeId, combSemester]);
 
+  const openFacultyWiseCombine = () => {
+    const nextOpen = !combFacultyWiseOpen;
+    setCombFacultyWiseOpen(nextOpen);
+    if (nextOpen && !fwSessionId && sessions.length > 0) {
+      const now = new Date();
+      const year = now.getFullYear();
+      const month = now.getMonth() + 1;
+      const expectedHalf = month >= 7 ? `july-december-${year}` : `january-june-${year}`;
+      const def =
+        sessions.find((s) => s.name.trim().toLowerCase() === expectedHalf) ||
+        sessions.find((s) => s.is_active) ||
+        sessions[0];
+      if (def) setFwSessionId(String(def.id));
+    }
+  };
+
+  useEffect(() => {
+    if (!combFacultyWiseOpen || !fwSessionId) {
+      setFwFacultyList([]);
+      return;
+    }
+    setFwLoadingFaculty(true);
+    fetchCombinedFacultyInSession(fwSessionId, fwSchoolId || undefined)
+      .then((res) => setFwFacultyList(res.results))
+      .catch((err) => setError(extractApiError(err).message))
+      .finally(() => setFwLoadingFaculty(false));
+  }, [combFacultyWiseOpen, fwSessionId, fwSchoolId]);
+
+  const loadFwMappings = useCallback(async () => {
+    if (!combFacultyWiseOpen || !fwSessionId || !fwFacultyId) {
+      setFwMappings([]);
+      setFwSelectedIds([]);
+      return;
+    }
+    setFwLoadingCourses(true);
+    try {
+      const res = await fetchFacultyMappingsForCombine({
+        academic_session: fwSessionId,
+        faculty: fwFacultyId,
+        school: fwSchoolId || undefined,
+      });
+      setFwMappings(res.results);
+      setFwSelectedIds([]);
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setFwLoadingCourses(false);
+    }
+  }, [combFacultyWiseOpen, fwSessionId, fwFacultyId, fwSchoolId]);
+
+  useEffect(() => {
+    void loadFwMappings();
+  }, [loadFwMappings]);
+
+  const handleToggleFwMapping = (mappingId: number) => {
+    const target = fwMappings.find((m) => m.id === mappingId);
+    if (!target) return;
+    setFwSelectedIds((prev) => {
+      if (prev.includes(mappingId)) {
+        return prev.filter((id) => id !== mappingId);
+      }
+      if (prev.length > 0) {
+        const lockedItem = fwMappings.find((m) => m.id === prev[0]);
+        if (
+          lockedItem &&
+          lockedItem.semester.trim().toLowerCase() !== target.semester.trim().toLowerCase()
+        ) {
+          setError(
+            `Only same-semester classes can be combined. Uncheck ${lockedItem.semester} classes first to select ${target.semester}.`,
+          );
+          return prev;
+        }
+      }
+      setError(null);
+      return [...prev, mappingId];
+    });
+  };
+
+  const handleCombineFwSelected = async () => {
+    if (fwSelectedIds.length < 2) {
+      setError('Select at least 2 classes to combine.');
+      return;
+    }
+    const chosen = fwMappings.filter((m) => fwSelectedIds.includes(m.id));
+    if (chosen.length < 2) return;
+    const distinctSems = new Set(chosen.map((c) => c.semester.trim().toLowerCase()));
+    if (distinctSems.size > 1) {
+      setError(
+        'Only same-semester classes can be combined. Different programmes are allowed, but different semesters cannot be combined.',
+      );
+      return;
+    }
+    const primary = chosen[0];
+    setFwCombining(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await createCombinedClass({
+        academic_session: primary.academic_session,
+        programme: primary.programme,
+        semester: primary.semester,
+        faculty: primary.faculty,
+        subject: primary.subject,
+        mapping_ids: fwSelectedIds,
+      });
+      setMessage(
+        `Combined ${fwSelectedIds.length} classes for ${primary.faculty_name} (${chosen
+          .map((c) => `${c.section_name} ${c.subject_code}`)
+          .join(' + ')}).`,
+      );
+      await loadFwMappings();
+      await loadCombinedData();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setFwCombining(false);
+    }
+  };
+
   const loadSectionRooms = useCallback(async () => {
     if (!reqSessionId || !reqProgrammeId || !reqSemester) {
       setSectionRooms([]);
@@ -252,6 +427,7 @@ export function TimeSlotsPage() {
         branch: reqBranchId || undefined,
       });
       setSectionRooms(res.results);
+      setSectionRoomFilter('');
       setDirtySectionIds(new Set());
     } catch (err) {
       setError(extractApiError(err).message);
@@ -414,6 +590,63 @@ export function TimeSlotsPage() {
         reason: availReason || 'Unavailable',
       });
       setAvailReason('');
+      await loadAvailabilities();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    }
+  };
+
+  const handleToggleWinDay = (dayVal: number) => {
+    setWinDays((prev) =>
+      prev.includes(dayVal) ? prev.filter((d) => d !== dayVal) : [...prev, dayVal].sort((a, b) => a - b),
+    );
+  };
+
+  const handleApplyTimeWindow = async () => {
+    if (!winSessionId || !winFacultyId || !configId) {
+      setError('Select a Configuration (top right), Academic Session, and Faculty first.');
+      return;
+    }
+    if (winDays.length === 0) {
+      setError('Select at least one day.');
+      return;
+    }
+    setWinApplying(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await applyFacultyTimeWindow({
+        faculty: Number(winFacultyId),
+        academic_session: Number(winSessionId),
+        configuration: Number(configId),
+        days: winDays,
+        mode: winMode,
+        start_time: winStartTime,
+        end_time: winEndTime,
+        reason: winReason.trim() || undefined,
+      });
+      setMessage(
+        `Applied time window: blocked ${res.blocked_slots} of ${res.total_checked} slot(s) (${res.reason}).`,
+      );
+      setWinReason('');
+      await loadAvailabilities();
+    } catch (err) {
+      setError(extractApiError(err).message);
+    } finally {
+      setWinApplying(false);
+    }
+  };
+
+  const handleClearFacultyOverrides = async (facultyId: number, facultyName: string) => {
+    if (!window.confirm(`Clear all unavailability overrides for ${facultyName}?`)) return;
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await clearFacultyAvailabilities({
+        faculty: facultyId,
+        academic_session: availSessionId ? Number(availSessionId) : undefined,
+      });
+      setMessage(`Cleared ${res.deleted} override(s) for ${facultyName}.`);
       await loadAvailabilities();
     } catch (err) {
       setError(extractApiError(err).message);
@@ -680,115 +913,207 @@ export function TimeSlotsPage() {
 
       {subTab === 'requirements' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <select
-              value={reqSchoolId}
-              onChange={(e) => {
-                setReqSchoolId(e.target.value);
-                setReqProgrammeId('');
-                setReqBranchId('');
-                setReqSessionId('');
-                setReqSemester('');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select School...</option>
-              {filterOpts.schools.map((sc) => (
-                <option key={sc.id} value={sc.id}>
-                  {sc.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqProgrammeId}
-              onChange={(e) => {
-                setReqProgrammeId(e.target.value);
-                setReqBranchId('');
-                setReqSessionId('');
-                setReqSemester('');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select Programme...</option>
-              {filterOpts.programmes.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqBranchId}
-              onChange={(e) => {
-                setReqBranchId(e.target.value);
-                setReqSessionId('');
-                setReqSemester('');
-              }}
-              disabled={!reqProgrammeId}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
-            >
-              <option value="">All Branches...</option>
-              {(filterOpts.branches || []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqSessionId}
-              onChange={(e) => {
-                setReqSessionId(e.target.value);
-                setReqSemester('');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select Session...</option>
-              {(filterOpts.sessions ?? sessions).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqSemester}
-              onChange={(e) => setReqSemester(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select Semester...</option>
-              {filterOpts.semesters.map((sem) => (
-                <option key={sem} value={sem}>
-                  {sem}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleInitializeRequirements()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-            >
-              <Plus className="h-4 w-4" />
-              Initialize from Mappings
-            </button>
-            <button
-              type="button"
-              disabled={dirtyReqIds.size === 0 || savingReqs}
-              onClick={() => void handleSaveRequirements()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              {savingReqs
-                ? 'Saving...'
-                : dirtyReqIds.size > 0
-                  ? `Save Changes (${dirtyReqIds.size})`
-                  : 'Save Changes'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleResetRequirements()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Reset to API
-            </button>
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Academic Scope</h3>
+                <p className="text-xs text-slate-500">
+                  Choose School, Programme, Branch, Batch, and Semester to see the mapped Session. Leave Batch on &ldquo;All Batches&rdquo; to view all semesters.
+                </p>
+              </div>
+              {reqSemester && filterOpts.sessions && filterOpts.sessions.length > 0 && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700">
+                  Mapped Session: {filterOpts.sessions.map((s) => s.name).join(', ')}
+                </span>
+              )}
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    1. School
+                  </label>
+                  <select
+                    value={reqSchoolId}
+                    onChange={(e) => {
+                      setReqSchoolId(e.target.value);
+                      setReqProgrammeId('');
+                      setReqBranchId('');
+                      setReqBatch('');
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <option value="">Select School...</option>
+                    {filterOpts.schools.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    2. Programme
+                  </label>
+                  <select
+                    value={reqProgrammeId}
+                    onChange={(e) => {
+                      setReqProgrammeId(e.target.value);
+                      setReqBranchId('');
+                      setReqBatch('');
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <option value="">Select Programme...</option>
+                    {filterOpts.programmes.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    3. Branch
+                  </label>
+                  <select
+                    value={reqBranchId}
+                    onChange={(e) => {
+                      setReqBranchId(e.target.value);
+                      setReqBatch('');
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    disabled={!reqProgrammeId}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">All Branches</option>
+                    {(filterOpts.branches || []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    4. Batch
+                  </label>
+                  <select
+                    value={reqBatch}
+                    onChange={(e) => {
+                      setReqBatch(e.target.value);
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    disabled={!reqProgrammeId}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">All Batches (Show all semesters)</option>
+                    {(filterOpts.batches || []).map((batchVal) => (
+                      <option key={batchVal} value={batchVal}>
+                        {batchVal}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    5. Semester
+                  </label>
+                  <select
+                    value={reqSemester}
+                    onChange={(e) => {
+                      setReqSemester(e.target.value);
+                      setReqSessionId('');
+                    }}
+                    disabled={!reqProgrammeId}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">Select Semester...</option>
+                    {filterOpts.semesters.map((sem) => (
+                      <option key={sem} value={sem}>
+                        {sem}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    6. Mapped Session
+                  </label>
+                  <select
+                    value={reqSessionId}
+                    onChange={(e) => {
+                      setReqSessionId(e.target.value);
+                      setSectionRoomFilter('');
+                    }}
+                    className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-sm font-medium text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <option value="">
+                      {reqSemester ? 'Select Session...' : 'Pick Semester first...'}
+                    </option>
+                    {(filterOpts.sessions ?? sessions).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5">
+                <div className="text-xs text-slate-500">
+                  {filterOpts.semesters.length > 0 && (
+                    <span>
+                      {filterOpts.semesters.length}{' '}
+                      {filterOpts.semesters.length === 1 ? 'semester' : 'semesters'} available
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleResetRequirements()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset to API
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleInitializeRequirements()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Initialize from Mappings
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dirtyReqIds.size === 0 || savingReqs}
+                    onClick={() => void handleSaveRequirements()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {savingReqs
+                      ? 'Saving...'
+                      : dirtyReqIds.size > 0
+                        ? `Save Changes (${dirtyReqIds.size})`
+                        : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           {requirements.length === 0 ? (
@@ -909,15 +1234,259 @@ export function TimeSlotsPage() {
       {subTab === 'combined' && (
         <div className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Available Multi-Class Assignments (Same Teacher + Same Subject)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Automatically detected from Faculty Mappings. Check 2 or more classes in any row and click Combine & Save to schedule them together.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {combFacultyWiseOpen
+                    ? 'Combine Classes Faculty Wise'
+                    : 'Available Multi-Class Assignments (Same Teacher + Same Subject)'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {combFacultyWiseOpen
+                    ? 'Pick a session (defaults to current session), select a faculty member, then combine their assigned courses.'
+                    : 'Automatically detected from Faculty Mappings. Check 2 or more classes in any row and click Combine & Save to schedule them together.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openFacultyWiseCombine}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                  combFacultyWiseOpen
+                    ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                }`}
+              >
+                {combFacultyWiseOpen ? '← Back to All Assignments' : 'Combine Classes Faculty Wise'}
+              </button>
             </div>
 
+            {combFacultyWiseOpen && (
+              <div className="space-y-4 border-t border-slate-100 pt-4">
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      1. School
+                    </label>
+                    <select
+                      value={fwSchoolId}
+                      onChange={(e) => {
+                        setFwSchoolId(e.target.value);
+                        setFwFacultyId('');
+                        setFwMappings([]);
+                        setFwSelectedIds([]);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    >
+                      <option value="">All Schools</option>
+                      {combFilterOpts.schools.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {sc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      2. Academic Session (Master Data)
+                    </label>
+                    <select
+                      value={fwSessionId}
+                      onChange={(e) => {
+                        setFwSessionId(e.target.value);
+                        setFwFacultyId('');
+                        setFwMappings([]);
+                        setFwSelectedIds([]);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    >
+                      <option value="">Select Session...</option>
+                      {sessions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      3. Faculty Member ({fwFacultyList.length} assigned)
+                    </label>
+                    <select
+                      value={fwFacultyId}
+                      onChange={(e) => setFwFacultyId(e.target.value)}
+                      disabled={!fwSessionId || fwLoadingFaculty}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                    >
+                      <option value="">
+                        {fwLoadingFaculty
+                          ? 'Loading faculty...'
+                          : !fwSessionId
+                            ? 'Select Session first...'
+                            : 'Select Faculty Member...'}
+                      </option>
+                      {fwFacultyList.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} ({f.mapping_count} class{f.mapping_count === 1 ? '' : 'es'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {!fwFacultyId ? (
+                  <EmptyState
+                    title="Select a faculty member"
+                    description="Choose a school, session, and faculty member above to view all their assigned courses and combine any 2 or more classes."
+                  />
+                ) : fwLoadingCourses ? (
+                  <LoadingState message="Loading faculty courses..." />
+                ) : fwMappings.length === 0 ? (
+                  <EmptyState
+                    title="No assigned courses found"
+                    description="This faculty member has no mapped classes in the selected school and session."
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-slate-600">
+                        {fwSelectedIds.length > 0 ? (
+                          (() => {
+                            const lockedSem = fwMappings.find((x) => x.id === fwSelectedIds[0])?.semester;
+                            return (
+                              <>
+                                Combining <strong className="text-indigo-700">{lockedSem}</strong>{' '}
+                                classes — different programmes allowed, different semesters disabled.
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            Showing all <strong>{fwMappings.length}</strong> assigned course(s). Check any{' '}
+                            <strong>2 or more</strong> classes from the <strong>same semester</strong> (same or different programmes).
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={fwSelectedIds.length < 2 || fwCombining}
+                        onClick={() => void handleCombineFwSelected()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        {fwCombining
+                          ? 'Combining...'
+                          : `Combine Selected (${fwSelectedIds.length})`}
+                      </button>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-xl border border-slate-200">
+                      <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                        <thead className="bg-slate-50 font-semibold uppercase text-slate-500">
+                          <tr>
+                            <th className="w-10 px-3 py-2.5 text-center">Select</th>
+                            <th className="px-3 py-2.5">Course</th>
+                            <th className="px-3 py-2.5">Type</th>
+                            <th className="px-3 py-2.5">Programme &amp; Branch</th>
+                            <th className="px-3 py-2.5">Semester</th>
+                            <th className="px-3 py-2.5">Section</th>
+                            <th className="px-3 py-2.5">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {(() => {
+                            const lockedSem =
+                              fwSelectedIds.length > 0
+                                ? fwMappings
+                                    .find((x) => x.id === fwSelectedIds[0])
+                                    ?.semester.trim()
+                                    .toLowerCase() || ''
+                                : '';
+                            return fwMappings.map((m) => {
+                              const checked = fwSelectedIds.includes(m.id);
+                              const wrongSemester =
+                                Boolean(lockedSem) &&
+                                !checked &&
+                                m.semester.trim().toLowerCase() !== lockedSem;
+                              return (
+                                <tr
+                                  key={m.id}
+                                  onClick={() => {
+                                    if (!wrongSemester) handleToggleFwMapping(m.id);
+                                  }}
+                                  title={
+                                    wrongSemester
+                                      ? 'Only same-semester classes can be combined (different programmes allowed).'
+                                      : undefined
+                                  }
+                                  className={`transition ${
+                                    checked
+                                      ? 'cursor-pointer bg-indigo-50/60'
+                                      : wrongSemester
+                                        ? 'cursor-not-allowed bg-slate-50/70 opacity-45'
+                                        : 'cursor-pointer hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <td className="px-3 py-2.5 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={wrongSemester}
+                                      onChange={() => handleToggleFwMapping(m.id)}
+                                      onClick={(e) => e.stopPropagation()}
+                                    />
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="font-semibold text-slate-900">{m.subject_code}</div>
+                                    <div className="text-slate-600">{m.subject_name}</div>
+                                  </td>
+                                  <td className="px-3 py-2.5 text-slate-600">
+                                    {m.subject_type || '—'}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="font-medium text-slate-900">{m.programme_name}</div>
+                                    {m.branch_name && (
+                                      <div className="text-slate-500">{m.branch_name}</div>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-slate-700">{m.semester}</td>
+                                  <td className="px-3 py-2.5">
+                                    <span className="font-semibold text-slate-900">
+                                      {m.section_name}
+                                      {m.sub_section_name ? ` (${m.sub_section_name})` : ''}
+                                    </span>
+                                    {m.student_count > 0 && (
+                                      <span className="ml-1 text-slate-500">
+                                        ({m.student_count})
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    {m.already_combined ? (
+                                      <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                        Combined
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                        Single
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!combFacultyWiseOpen && (
+            <>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <select
                 value={combSchoolId}
@@ -1093,6 +1662,8 @@ export function TimeSlotsPage() {
                 </table>
               </div>
             )}
+            </>
+            )}
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1136,6 +1707,183 @@ export function TimeSlotsPage() {
 
       {subTab === 'availability' && (
         <div className="space-y-4">
+          {/* Quick Faculty Time Window Generator (Option A) */}
+          <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Set Faculty Time Window
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Automatically blocks all slots outside (or inside) a teacher&apos;s preferred time range for the selected days.
+                </p>
+              </div>
+              {activeConfig && (
+                <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700">
+                  Config: {activeConfig.name} · Lunch {activeConfig.lunch_start_time.slice(0, 5)}–{activeConfig.lunch_end_time.slice(0, 5)}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">School</label>
+                <select
+                  value={winSchoolId}
+                  onChange={(e) => {
+                    setWinSchoolId(e.target.value);
+                    setWinSessionId('');
+                    setWinFacultyId('');
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="">All Schools</option>
+                  {filterOpts.schools.map((sc) => (
+                    <option key={sc.id} value={sc.id}>
+                      {sc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Session</label>
+                <select
+                  value={winSessionId}
+                  onChange={(e) => setWinSessionId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="">Select Session...</option>
+                  {(winSessions.length > 0 ? winSessions : sessions).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Faculty</label>
+                <select
+                  value={winFacultyId}
+                  onChange={(e) => setWinFacultyId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="">Select Faculty...</option>
+                  {facultyList
+                    .filter(
+                      (f) =>
+                        f.kind?.toLowerCase() !== 'online' &&
+                        !f.registration_no?.toUpperCase().startsWith('TEST') &&
+                        (!winSchoolId || String(f.school) === winSchoolId),
+                    )
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Rule Mode</label>
+                <select
+                  value={winMode}
+                  onChange={(e) =>
+                    setWinMode(e.target.value as 'only_between' | 'unavailable_between')
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="only_between">Only Available Between</option>
+                  <option value="unavailable_between">Unavailable Between</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">From</label>
+                <input
+                  type="time"
+                  value={winStartTime}
+                  onChange={(e) => setWinStartTime(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="block text-[11px] font-medium text-slate-600">To</label>
+                  {activeConfig && (
+                    <button
+                      type="button"
+                      onClick={() => setWinEndTime(activeConfig.lunch_start_time.slice(0, 5))}
+                      className="text-[11px] font-medium text-indigo-600 hover:underline"
+                    >
+                      Set to Lunch ({activeConfig.lunch_start_time.slice(0, 5)})
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="time"
+                  value={winEndTime}
+                  onChange={(e) => setWinEndTime(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-[11px] font-medium text-slate-600">Days:</span>
+                {(
+                  [
+                    [0, 'Mon'],
+                    [1, 'Tue'],
+                    [2, 'Wed'],
+                    [3, 'Thu'],
+                    [4, 'Fri'],
+                    [5, 'Sat'],
+                  ] as [number, string][]
+                ).map(([dayVal, label]) => {
+                  const active = winDays.includes(dayVal);
+                  return (
+                    <button
+                      key={dayVal}
+                      type="button"
+                      onClick={() => handleToggleWinDay(dayVal)}
+                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                        active
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-1 flex-wrap items-center justify-end gap-2 min-w-[240px]">
+                <input
+                  type="text"
+                  value={winReason}
+                  onChange={(e) => setWinReason(e.target.value)}
+                  placeholder="Reason (optional, e.g. Approved timing)"
+                  className="w-full sm:w-60 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={winApplying || !winSessionId || !winFacultyId || !configId}
+                  onClick={() => void handleApplyTimeWindow()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  {winApplying ? 'Applying...' : 'Apply Window'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Single-Slot Manual Override */}
           <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-3 lg:grid-cols-6">
             <select
               value={availSessionId}
@@ -1189,11 +1937,17 @@ export function TimeSlotsPage() {
                 className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"
               >
                 <option value="">Faculty...</option>
-                {facultyList.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
+                {facultyList
+                  .filter(
+                    (f) =>
+                      f.kind?.toLowerCase() !== 'online' &&
+                      !f.registration_no?.toUpperCase().startsWith('TEST'),
+                  )
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
               </select>
               <button
                 type="button"
@@ -1229,26 +1983,60 @@ export function TimeSlotsPage() {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <h3 className="text-sm font-semibold text-slate-900">Faculty Unavailability Overrides</h3>
-              <ul className="mt-3 space-y-2 text-xs">
-                {facAvail.length === 0 ? (
-                  <li className="text-slate-500">No faculty overrides recorded.</li>
-                ) : (
-                  facAvail.map((a) => (
-                    <li key={a.id} className="flex items-center justify-between rounded border border-slate-100 p-2">
-                      <span>
-                        <strong>{a.faculty_name}</strong> — {a.day_name} ({a.reason || 'Unavailable'})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void deleteFacultyAvailability(a.id).then(loadAvailabilities)}
-                        className="text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </li>
-                  ))
-                )}
-              </ul>
+              {facAvail.length === 0 ? (
+                <p className="mt-3 text-xs text-slate-500">No faculty overrides recorded.</p>
+              ) : (
+                <div className="mt-3 space-y-3 text-xs">
+                  {Array.from(
+                    facAvail
+                      .reduce((map, a) => {
+                        const existing = map.get(a.faculty);
+                        if (!existing) {
+                          map.set(a.faculty, { name: a.faculty_name, items: [a] });
+                        } else {
+                          existing.items.push(a);
+                        }
+                        return map;
+                      }, new Map<number, { name: string; items: FacultyAvailability[] }>())
+                      .entries(),
+                  ).map(([facId, group]) => (
+                    <div key={facId} className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5">
+                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                        <span className="font-semibold text-slate-900">
+                          {group.name} ({group.items.length} blocked)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleClearFacultyOverrides(facId, group.name)}
+                          className="text-[11px] font-medium text-red-600 hover:underline"
+                        >
+                          Clear All
+                        </button>
+                      </div>
+                      <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+                        {group.items.map((a) => (
+                          <li
+                            key={a.id}
+                            className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 border border-slate-100"
+                          >
+                            <span>
+                              <strong>{a.day_name}</strong> · {a.slot_label || 'Whole Day'}{' '}
+                              <span className="text-slate-500">({a.reason || 'Unavailable'})</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void deleteFacultyAvailability(a.id).then(loadAvailabilities)}
+                              className="text-red-600 hover:text-red-800"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1280,122 +2068,236 @@ export function TimeSlotsPage() {
 
       {subTab === 'section-rooms' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <select
-              value={reqSchoolId}
-              onChange={(e) => {
-                setReqSchoolId(e.target.value);
-                setReqProgrammeId('');
-                setReqBranchId('');
-                setReqSessionId('');
-                setReqSemester('');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select School...</option>
-              {filterOpts.schools.map((sc) => (
-                <option key={sc.id} value={sc.id}>
-                  {sc.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqProgrammeId}
-              onChange={(e) => {
-                setReqProgrammeId(e.target.value);
-                setReqBranchId('');
-                setReqSessionId('');
-                setReqSemester('');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select Programme...</option>
-              {filterOpts.programmes.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqBranchId}
-              onChange={(e) => {
-                setReqBranchId(e.target.value);
-                setReqSessionId('');
-                setReqSemester('');
-              }}
-              disabled={!reqProgrammeId}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50"
-            >
-              <option value="">All Branches</option>
-              {(filterOpts.branches || []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqSessionId}
-              onChange={(e) => {
-                setReqSessionId(e.target.value);
-                setReqSemester('');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select Session...</option>
-              {(filterOpts.sessions ?? sessions).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={reqSemester}
-              onChange={(e) => setReqSemester(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">Select Semester...</option>
-              {filterOpts.semesters.map((sem) => (
-                <option key={sem} value={sem}>
-                  {sem}
-                </option>
-              ))}
-            </select>
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Academic Scope</h3>
+                <p className="text-xs text-slate-500">
+                  Choose School, Programme, Branch, Batch, and Semester to see the mapped Session and assign Home Classrooms &amp; Labs.
+                </p>
+              </div>
+              {reqSemester && filterOpts.sessions && filterOpts.sessions.length > 0 && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700">
+                  Mapped Session: {filterOpts.sessions.map((s) => s.name).join(', ')}
+                </span>
+              )}
+            </div>
 
-            <button
-              type="button"
-              onClick={async () => {
-                if (dirtySectionIds.size === 0) return;
-                setSavingSectionRooms(true);
-                setError(null);
-                setMessage(null);
-                try {
-                  const toSave = sectionRooms.filter((r) => dirtySectionIds.has(r.section));
-                  const res = await bulkSaveSectionRooms({
-                    assignments: toSave.map((r) => ({
-                      academic_session: r.academic_session,
-                      section: r.section,
-                      preferred_classroom: r.preferred_classroom,
-                      preferred_lab: r.preferred_lab,
-                    })),
-                  });
-                  setMessage(`Saved ${res.saved} and cleared ${res.cleared} section room assignment(s).`);
-                  await loadSectionRooms();
-                } catch (err) {
-                  setError(extractApiError(err).message);
-                } finally {
-                  setSavingSectionRooms(false);
-                }
-              }}
-              disabled={dirtySectionIds.size === 0 || savingSectionRooms}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              {savingSectionRooms
-                ? 'Saving...'
-                : dirtySectionIds.size > 0
-                  ? `Save Changes (${dirtySectionIds.size})`
-                  : 'Save Changes'}
-            </button>
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    1. School
+                  </label>
+                  <select
+                    value={reqSchoolId}
+                    onChange={(e) => {
+                      setReqSchoolId(e.target.value);
+                      setReqProgrammeId('');
+                      setReqBranchId('');
+                      setReqBatch('');
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <option value="">Select School...</option>
+                    {filterOpts.schools.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    2. Programme
+                  </label>
+                  <select
+                    value={reqProgrammeId}
+                    onChange={(e) => {
+                      setReqProgrammeId(e.target.value);
+                      setReqBranchId('');
+                      setReqBatch('');
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <option value="">Select Programme...</option>
+                    {filterOpts.programmes.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    3. Branch
+                  </label>
+                  <select
+                    value={reqBranchId}
+                    onChange={(e) => {
+                      setReqBranchId(e.target.value);
+                      setReqBatch('');
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    disabled={!reqProgrammeId}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">All Branches</option>
+                    {(filterOpts.branches || []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    4. Batch
+                  </label>
+                  <select
+                    value={reqBatch}
+                    onChange={(e) => {
+                      setReqBatch(e.target.value);
+                      setReqSemester('');
+                      setReqSessionId('');
+                    }}
+                    disabled={!reqProgrammeId}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">All Batches (Show all semesters)</option>
+                    {(filterOpts.batches || []).map((batchVal) => (
+                      <option key={batchVal} value={batchVal}>
+                        {batchVal}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    5. Semester
+                  </label>
+                  <select
+                    value={reqSemester}
+                    onChange={(e) => {
+                      setReqSemester(e.target.value);
+                      setReqSessionId('');
+                    }}
+                    disabled={!reqProgrammeId}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">Select Semester...</option>
+                    {filterOpts.semesters.map((sem) => (
+                      <option key={sem} value={sem}>
+                        {sem}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    6. Mapped Session
+                  </label>
+                  <select
+                    value={reqSessionId}
+                    onChange={(e) => {
+                      setReqSessionId(e.target.value);
+                      setSectionRoomFilter('');
+                    }}
+                    className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-sm font-medium text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    <option value="">
+                      {reqSemester ? 'Select Session...' : 'Pick Semester first...'}
+                    </option>
+                    {(filterOpts.sessions ?? sessions).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    7. Section
+                  </label>
+                  <select
+                    value={sectionRoomFilter}
+                    onChange={(e) => setSectionRoomFilter(e.target.value)}
+                    disabled={sectionRooms.length === 0}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {sectionRooms.length > 0
+                        ? `All Sections (${sectionRooms.length})`
+                        : 'Select scope above to load sections...'}
+                    </option>
+                    {sectionRooms.map((sec) => (
+                      <option key={sec.section} value={String(sec.section)}>
+                        Section {sec.section_name}
+                        {sec.branch_name ? ` — ${sec.branch_name}` : ''}
+                        {sec.student_count > 0 ? ` (${sec.student_count} students)` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5">
+                <div className="text-xs text-slate-500">
+                  {filterOpts.semesters.length > 0 && (
+                    <span>
+                      {filterOpts.semesters.length}{' '}
+                      {filterOpts.semesters.length === 1 ? 'semester' : 'semesters'} available
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (dirtySectionIds.size === 0) return;
+                    setSavingSectionRooms(true);
+                    setError(null);
+                    setMessage(null);
+                    try {
+                      const toSave = sectionRooms.filter((r) => dirtySectionIds.has(r.section));
+                      const res = await bulkSaveSectionRooms({
+                        assignments: toSave.map((r) => ({
+                          academic_session: r.academic_session,
+                          section: r.section,
+                          preferred_classroom: r.preferred_classroom,
+                          preferred_lab: r.preferred_lab,
+                        })),
+                      });
+                      setMessage(`Saved ${res.saved} and cleared ${res.cleared} section room assignment(s).`);
+                      await loadSectionRooms();
+                    } catch (err) {
+                      setError(extractApiError(err).message);
+                    } finally {
+                      setSavingSectionRooms(false);
+                    }
+                  }}
+                  disabled={dirtySectionIds.size === 0 || savingSectionRooms}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingSectionRooms
+                    ? 'Saving...'
+                    : dirtySectionIds.size > 0
+                      ? `Save Changes (${dirtySectionIds.size})`
+                      : 'Save Changes'}
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-4 py-2.5 text-xs text-indigo-800">
@@ -1420,7 +2322,9 @@ export function TimeSlotsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {sectionRooms.map((row) => {
+                  {sectionRooms
+                    .filter((row) => !sectionRoomFilter || String(row.section) === sectionRoomFilter)
+                    .map((row) => {
                     const theoryRooms = classrooms.filter(
                       (c) => c.is_active && c.room_type === 'classroom',
                     );

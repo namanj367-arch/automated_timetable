@@ -28,6 +28,7 @@ export function GenerationPage() {
     schools: [],
     programmes: [],
     branches: [],
+    batches: [],
     sessions: [],
     semesters: [],
   });
@@ -36,6 +37,7 @@ export function GenerationPage() {
   const [schoolId, setSchoolId] = useState('');
   const [programmeId, setProgrammeId] = useState('');
   const [branchId, setBranchId] = useState('');
+  const [batch, setBatch] = useState('');
   const [sessionId, setSessionId] = useState('');
   const [semester, setSemester] = useState('');
   const [configId, setConfigId] = useState('');
@@ -77,11 +79,19 @@ export function GenerationPage() {
       school: schoolId || undefined,
       programme: programmeId || undefined,
       branch: branchId || undefined,
-      academic_session: sessionId || undefined,
+      batch: batch || undefined,
+      semester: semester && semester !== '__ALL__' ? semester : undefined,
     })
-      .then(setOptions)
+      .then((res) => {
+        setOptions(res);
+        // Auto-select the mapped session when a Semester uniquely maps to 1 session
+        if (semester && semester !== '__ALL__' && res.sessions && res.sessions.length === 1) {
+          const onlySessionId = String(res.sessions[0].id);
+          setSessionId((prev) => (prev === onlySessionId ? prev : onlySessionId));
+        }
+      })
       .catch(() => {});
-  }, [schoolId, programmeId, branchId, sessionId]);
+  }, [schoolId, programmeId, branchId, batch, semester]);
 
   useEffect(() => {
     if (!sessionId || !programmeId || !semester) {
@@ -92,11 +102,12 @@ export function GenerationPage() {
       academic_session: sessionId,
       programme: programmeId,
       branch: branchId || undefined,
+      batch: batch || undefined,
       semester: semester === '__ALL__' ? undefined : semester,
     })
       .then((res) => setScopeSections(res.results))
       .catch(() => setScopeSections([]));
-  }, [sessionId, programmeId, branchId, semester]);
+  }, [sessionId, programmeId, branchId, batch, semester]);
 
   const handleGenerate = async () => {
     if (!sessionId || !programmeId || !semester) {
@@ -158,151 +169,208 @@ export function GenerationPage() {
         </p>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
+      <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-3">
           <div>
-            <label className="block text-xs font-medium text-slate-600">School</label>
-            <select
-              value={schoolId}
-              onChange={(e) => {
-                setSchoolId(e.target.value);
-                setProgrammeId('');
-                setBranchId('');
-                setSessionId('');
-                setSemester('');
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select School...</option>
-              {options.schools.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            <h3 className="text-sm font-semibold text-slate-900">Academic Scope</h3>
+            <p className="text-xs text-slate-500">
+              Choose School, Programme, Branch, Batch, and Semester to map the Session and generate the timetable.
+            </p>
           </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600">Programme</label>
-            <select
-              value={programmeId}
-              onChange={(e) => {
-                setProgrammeId(e.target.value);
-                setBranchId('');
-                setSessionId('');
-                setSemester('');
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select Programme...</option>
-              {options.programmes.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600">Branch</label>
-            <select
-              value={branchId}
-              onChange={(e) => {
-                setBranchId(e.target.value);
-                setSessionId('');
-                setSemester('');
-              }}
-              disabled={!programmeId}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
-            >
-              <option value="">All Branches</option>
-              {(options.branches || []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600">Academic Session</label>
-            <select
-              value={sessionId}
-              onChange={(e) => {
-                setSessionId(e.target.value);
-                setSemester('');
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select Session...</option>
-              {(options.sessions ?? sessions).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600">Semester</label>
-            <select
-              value={semester}
-              onChange={(e) => setSemester(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select Semester...</option>
-              {options.semesters.length > 1 && (
-                <option value="__ALL__">
-                  All Semesters ({options.semesters.length})
-                </option>
-              )}
-              {options.semesters.map((sem) => (
-                <option key={sem} value={sem}>
-                  {sem}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600">Configuration</label>
-            <select
-              value={configId}
-              onChange={(e) => setConfigId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Auto (School / Default Config)</option>
-              {configs
-                .filter((c) => !schoolId || String(c.school) === schoolId)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.school_short_form || c.school_name
-                      ? `[${c.school_short_form || c.school_name}] `
-                      : ''}
-                    {c.name}
-                  </option>
-                ))}
-            </select>
-          </div>
+          {semester && semester !== '__ALL__' && options.sessions && options.sessions.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700">
+              Mapped Session: {options.sessions.map((s) => s.name).join(', ')}
+            </span>
+          )}
         </div>
 
-        {scopeSections.length > 0 && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-            <span className="font-semibold">Sections in scope ({scopeSections.length}):</span>{' '}
-            {scopeSections.map((s) => `${s.section_name} (${s.student_count} students)`).join(', ')}
-          </div>
-        )}
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                1. School
+              </label>
+              <select
+                value={schoolId}
+                onChange={(e) => {
+                  setSchoolId(e.target.value);
+                  setProgrammeId('');
+                  setBranchId('');
+                  setBatch('');
+                  setSemester('');
+                  setSessionId('');
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              >
+                <option value="">Select School...</option>
+                {options.schools.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={generating}
-            onClick={() => void handleGenerate()}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            <Sparkles className="h-4 w-4" />
-            {generating ? progressText || 'Generating Timetable...' : 'Generate Draft Timetable'}
-          </button>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                2. Programme
+              </label>
+              <select
+                value={programmeId}
+                onChange={(e) => {
+                  setProgrammeId(e.target.value);
+                  setBranchId('');
+                  setBatch('');
+                  setSemester('');
+                  setSessionId('');
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              >
+                <option value="">Select Programme...</option>
+                {options.programmes.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                3. Branch
+              </label>
+              <select
+                value={branchId}
+                onChange={(e) => {
+                  setBranchId(e.target.value);
+                  setBatch('');
+                  setSemester('');
+                  setSessionId('');
+                }}
+                disabled={!programmeId}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">All Branches</option>
+                {(options.branches || []).map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                4. Batch
+              </label>
+              <select
+                value={batch}
+                onChange={(e) => {
+                  setBatch(e.target.value);
+                  setSemester('');
+                  setSessionId('');
+                }}
+                disabled={!programmeId}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">All Batches (Show all semesters)</option>
+                {(options.batches || []).map((batchVal) => (
+                  <option key={batchVal} value={batchVal}>
+                    {batchVal}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                5. Semester
+              </label>
+              <select
+                value={semester}
+                onChange={(e) => {
+                  setSemester(e.target.value);
+                  setSessionId('');
+                }}
+                disabled={!programmeId}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">Select Semester...</option>
+                {options.semesters.length > 1 && (
+                  <option value="__ALL__">
+                    All Semesters ({options.semesters.length})
+                  </option>
+                )}
+                {options.semesters.map((sem) => (
+                  <option key={sem} value={sem}>
+                    {sem}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                6. Mapped Session
+              </label>
+              <select
+                value={sessionId}
+                onChange={(e) => setSessionId(e.target.value)}
+                className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-sm font-medium text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              >
+                <option value="">
+                  {semester ? 'Select Session...' : 'Pick Semester first...'}
+                </option>
+                {(options.sessions ?? sessions).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {scopeSections.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+              <span className="font-semibold">Sections in scope ({scopeSections.length}):</span>{' '}
+              {scopeSections.map((s) => `${s.section_name} (${s.student_count} students)`).join(', ')}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-3.5">
+            <div className="w-full sm:w-80">
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Configuration
+              </label>
+              <select
+                value={configId}
+                onChange={(e) => setConfigId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              >
+                <option value="">Auto (School / Default Config)</option>
+                {configs
+                  .filter((c) => !schoolId || String(c.school) === schoolId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.school_short_form || c.school_name
+                        ? `[${c.school_short_form || c.school_name}] `
+                        : ''}
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => void handleGenerate()}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <Sparkles className="h-4 w-4" />
+              {generating ? progressText || 'Generating Timetable...' : 'Generate Draft Timetable'}
+            </button>
+          </div>
         </div>
       </div>
 

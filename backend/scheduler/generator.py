@@ -146,28 +146,37 @@ class TimetableGenerator:
             )
         }
 
-        # Group combined-class mappings into shared scheduling units
+        # Group combined-class mappings (same semester, same or different programmes)
         mapping_by_id = {m.id: m for m in mappings}
         combined_groups = list(
-            CombinedClassGroup.objects.prefetch_related("mappings")
+            CombinedClassGroup.objects.prefetch_related("mappings__section")
             .filter(
-                academic_session=self.academic_session,
-                programme=self.programme,
+                academic_session__name__iexact=self.academic_session.name,
                 semester=self.semester,
                 is_active=True,
             )
         )
         scheduling_units: list[tuple[list[FacultyMapping], CombinedClassGroup | None]] = []
+        extra_capacity_by_cg: dict[int, int] = {}
         grouped_mapping_ids: set[int] = set()
         for cg in combined_groups:
+            all_cg_mappings = list(cg.mappings.all())
             cg_mappings = [
-                mapping_by_id[mid]
-                for mid in cg.mappings.values_list("id", flat=True)
-                if mid in mapping_by_id and mid not in grouped_mapping_ids
+                mapping_by_id[m.id]
+                for m in all_cg_mappings
+                if m.id in mapping_by_id and m.id not in grouped_mapping_ids
             ]
-            if len(cg_mappings) >= 2:
+            external_mappings = [m for m in all_cg_mappings if m.id not in mapping_by_id]
+            if len(cg_mappings) >= 2 or (len(cg_mappings) >= 1 and len(external_mappings) >= 1):
                 scheduling_units.append((cg_mappings, cg))
                 grouped_mapping_ids.update(m.id for m in cg_mappings)
+                extra_capacity_by_cg[cg.id] = sum(
+                    em.sub_section_student_count
+                    or em.student_count
+                    or (em.section.student_count if em.section else 0)
+                    or 1
+                    for em in external_mappings
+                )
 
         for m in mappings:
             if m.id not in grouped_mapping_ids:
@@ -183,7 +192,7 @@ class TimetableGenerator:
             cap = sum(
                 um.sub_section_student_count or um.student_count or um.section.student_count or 1
                 for um in unit_mappings
-            )
+            ) + (extra_capacity_by_cg.get(cg.id, 0) if cg else 0)
 
             if req:
                 prac_sessions = req.practical_sessions_per_week
