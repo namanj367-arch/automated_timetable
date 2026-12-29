@@ -6,7 +6,7 @@ from typing import Any
 from django.db import transaction
 
 from integrations.api_client import ExternalApiClient, get_configured_api_url
-from integrations.sync_services import run_sync_job, safe_int, to_decimal
+from integrations.sync_services import run_sync_job, safe_delete_stale, safe_int, to_decimal
 from master.models import (
     AcademicSession,
     ApiSyncLog,
@@ -120,6 +120,9 @@ def _sync_faculty_mappings_worker(sync_log: ApiSyncLog, client: ExternalApiClien
     }
     faculty_cache: dict[int, Faculty] = {}
     subject_cache: dict[tuple[str, int], Subject] = {}
+    seen_mapping_ids: set[int] = set()
+    seen_faculty_ids: set[int] = set()
+    seen_subject_keys: set[tuple[str, int]] = set()
     errors: list[dict[str, Any]] = []
 
     for page in client.iter_pages(url=url):
@@ -193,10 +196,35 @@ def _sync_faculty_mappings_worker(sync_log: ApiSyncLog, client: ExternalApiClien
                         sync_log.created_count += 1
                     else:
                         sync_log.updated_count += 1
+
+                    seen_mapping_ids.add(int(ext_id))
+                    seen_faculty_ids.add(faculty.external_id)
+                    seen_subject_keys.add((subject.source, subject.external_id))
                 except Exception as exc:
                     sync_log.failed_count += 1
                     errors.append({"external_id": ext_id, "error": str(exc)})
                     logger.warning("Failed to import faculty mapping %s: %s", ext_id, exc)
+
+    if sync_log.failed_count == 0 and seen_mapping_ids:
+        safe_delete_stale(
+            FacultyMapping.objects.exclude(external_id__in=seen_mapping_ids),
+            errors,
+            "FacultyMapping",
+        )
+        safe_delete_stale(
+            Faculty.objects.exclude(external_id__in=seen_faculty_ids),
+            errors,
+            "Faculty",
+        )
+        stale_subject_pks = [
+            s.pk for s in Subject.objects.all() if (s.source, s.external_id) not in seen_subject_keys
+        ]
+        if stale_subject_pks:
+            safe_delete_stale(
+                Subject.objects.filter(pk__in=stale_subject_pks),
+                errors,
+                "Subject",
+            )
 
     sync_log.error_details = errors
 
