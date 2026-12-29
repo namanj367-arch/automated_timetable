@@ -74,20 +74,43 @@ def run_sync_job(
     return sync_log
 
 
+def safe_delete_stale(queryset, errors: list[dict[str, Any]], label: str) -> int:
+    """Delete stale records, falling back to per-row deletion if ProtectedError occurs."""
+    from django.db.models import ProtectedError
+
+    deleted_count = 0
+    try:
+        deleted_count, _ = queryset.delete()
+        return deleted_count
+    except ProtectedError:
+        for obj in queryset:
+            try:
+                obj.delete()
+                deleted_count += 1
+            except ProtectedError as exc:
+                errors.append(
+                    {
+                        "type": "protected_stale_record",
+                        "model": label,
+                        "id": obj.pk,
+                        "error": str(exc),
+                    }
+                )
+                logger.warning("Skipped pruning protected %s #%s: %s", label, obj.pk, exc)
+        return deleted_count
+
+
 def sync_all(triggered_by=None, client: ExternalApiClient | None = None) -> dict[str, ApiSyncLog]:
-    """Run all three synchronizations in dependency order: Sections -> Curriculum -> Faculty Mapping."""
-    from integrations.curriculum_scheme import sync_curriculum_scheme
+    """Run Sections and Faculty Mapping synchronizations in dependency order (skipping Prabandh Curriculum Scheme)."""
     from integrations.faculty_mapping import sync_faculty_mappings
     from integrations.sections import sync_sections
 
     api_client = client or ExternalApiClient()
     sections_log = sync_sections(triggered_by=triggered_by, client=api_client)
-    curriculum_log = sync_curriculum_scheme(triggered_by=triggered_by, client=api_client)
     faculty_log = sync_faculty_mappings(triggered_by=triggered_by, client=api_client)
 
     return {
         "sections": sections_log,
-        "curriculum_scheme": curriculum_log,
         "faculty_mappings": faculty_log,
     }
 

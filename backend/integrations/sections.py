@@ -6,7 +6,7 @@ from typing import Any
 from django.db import transaction
 
 from integrations.api_client import ExternalApiClient, get_configured_api_url
-from integrations.sync_services import run_sync_job, safe_int
+from integrations.sync_services import run_sync_job, safe_delete_stale, safe_int
 from master.models import (
     AcademicSession,
     ApiSyncLog,
@@ -140,6 +140,10 @@ def _sync_sections_worker(sync_log: ApiSyncLog, client: ExternalApiClient) -> No
     school_cache: dict[int, School] = {}
     prog_cache: dict[tuple[str, int], ExternalProgrammeMapping] = {}
     branch_cache: dict[int, Branch] = {}
+    seen_section_ids: set[int] = set()
+    seen_school_ids: set[int] = set()
+    seen_branch_ids: set[int] = set()
+    seen_ext_prog_keys: set[tuple[str, int]] = set()
     errors: list[dict[str, Any]] = []
 
     for page in client.iter_pages(url=url):
@@ -191,10 +195,54 @@ def _sync_sections_worker(sync_log: ApiSyncLog, client: ExternalApiClient) -> No
                         sync_log.created_count += 1
                     else:
                         sync_log.updated_count += 1
+
+                    seen_section_ids.add(int(ext_id))
+                    if school is not None and school.external_id is not None:
+                        seen_school_ids.add(school.external_id)
+                    if branch is not None and branch.external_id is not None:
+                        seen_branch_ids.add(branch.external_id)
+                    if ext_prog is not None:
+                        seen_ext_prog_keys.add((ext_prog.source, ext_prog.external_id))
                 except Exception as exc:
                     sync_log.failed_count += 1
                     errors.append({"external_id": ext_id, "error": str(exc)})
                     logger.warning("Failed to import section %s: %s", ext_id, exc)
+
+    if sync_log.failed_count == 0 and seen_section_ids:
+        safe_delete_stale(
+            Section.objects.exclude(external_id__in=seen_section_ids),
+            errors,
+            "Section",
+        )
+        safe_delete_stale(
+            Branch.objects.filter(source="auth", external_id__isnull=False).exclude(
+                external_id__in=seen_branch_ids
+            ),
+            errors,
+            "Branch",
+        )
+        auth_mappings = ExternalProgrammeMapping.objects.filter(
+            source__in=[
+                ExternalProgrammeMapping.SOURCE_AUTH_PROGRAMME,
+                ExternalProgrammeMapping.SOURCE_AUTH_LEGACY,
+            ]
+        )
+        stale_mapping_pks = [
+            m.pk for m in auth_mappings if (m.source, m.external_id) not in seen_ext_prog_keys
+        ]
+        if stale_mapping_pks:
+            safe_delete_stale(
+                ExternalProgrammeMapping.objects.filter(pk__in=stale_mapping_pks),
+                errors,
+                "ExternalProgrammeMapping",
+            )
+        safe_delete_stale(
+            School.objects.filter(source="auth", external_id__isnull=False).exclude(
+                external_id__in=seen_school_ids
+            ),
+            errors,
+            "School",
+        )
 
     sync_log.error_details = errors
 

@@ -6,7 +6,7 @@ from integrations.sync_services import sync_all
 
 
 class Command(BaseCommand):
-    help = "Synchronize Sections, Curricular Scheme, and Faculty Mappings in dependency order."
+    help = "Synchronize Sections and Faculty Mappings in dependency order (skips Prabandh Curriculum Scheme)."
 
     def handle(self, *args, **options):
         results = sync_all()
