@@ -189,6 +189,7 @@ export interface FacultyAvailability {
   day_of_week: number;
   day_name: string;
   time_slot: number | null;
+  slot_label?: string;
   is_available: boolean;
   reason: string;
 }
@@ -202,6 +203,7 @@ export interface RoomAvailability {
   day_of_week: number;
   day_name: string;
   time_slot: number | null;
+  slot_label?: string;
   is_available: boolean;
   reason: string;
 }
@@ -354,6 +356,7 @@ export interface DynamicFilterOptions {
   schools: School[];
   programmes: Programme[];
   branches?: Branch[];
+  batches?: string[];
   sessions?: AcademicSession[];
   semesters: string[];
 }

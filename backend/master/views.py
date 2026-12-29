@@ -116,10 +116,17 @@ class AcademicSessionViewSet(viewsets.ReadOnlyModelViewSet):
     ordering_fields = ["name"]
 
 
+class FacultyPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = "page_size"
+    max_page_size = 1000
+
+
 class FacultyViewSet(DetailSerializerMixin, viewsets.ReadOnlyModelViewSet):
     queryset = Faculty.objects.select_related("school").all()
     serializer_class = FacultySerializer
     detail_serializer_class = FacultyDetailSerializer
+    pagination_class = FacultyPagination
     filterset_fields = ["school", "kind"]
     search_fields = ["name", "registration_no", "external_school_name"]
     ordering_fields = ["name", "external_id"]
@@ -478,6 +485,7 @@ class TimeSlotViewSet(viewsets.ModelViewSet):
 
 class FacultyAvailabilityViewSet(viewsets.ModelViewSet):
     permission_classes = [IsManagerOrReadOnly]
+    pagination_class = LargeResultsSetPagination
     queryset = FacultyAvailability.objects.select_related(
         "faculty",
         "academic_session",
@@ -485,6 +493,113 @@ class FacultyAvailabilityViewSet(viewsets.ModelViewSet):
     ).all()
     serializer_class = FacultyAvailabilitySerializer
     filterset_fields = ["faculty", "academic_session", "day_of_week", "is_available"]
+
+    @action(detail=False, methods=["post"], url_path="apply-window")
+    def apply_window(self, request):
+        """Convert a faculty time window into FacultyAvailability(is_available=False) overrides."""
+        from datetime import time as dt_time
+
+        faculty_id = request.data.get("faculty")
+        session_id = request.data.get("academic_session")
+        configuration_id = request.data.get("configuration")
+        days = request.data.get("days")
+        mode = request.data.get("mode", "only_between")
+        start_str = str(request.data.get("start_time") or "").strip()
+        end_str = str(request.data.get("end_time") or "").strip()
+        reason = str(request.data.get("reason") or "").strip()
+
+        if not faculty_id or not session_id or not configuration_id or not start_str or not end_str:
+            return Response(
+                {"detail": "faculty, academic_session, configuration, start_time, and end_time are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        def parse_hhmm(val: str) -> dt_time:
+            parts = val.split(":")
+            return dt_time(int(parts[0]), int(parts[1]))
+
+        try:
+            start_t = parse_hhmm(start_str)
+            end_t = parse_hhmm(end_str)
+        except Exception:
+            return Response(
+                {"detail": "start_time and end_time must be in HH:MM format."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if start_t >= end_t:
+            return Response(
+                {"detail": "start_time must be earlier than end_time."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not isinstance(days, list) or len(days) == 0:
+            days = [0, 1, 2, 3, 4]
+        day_ints = [int(d) for d in days]
+
+        if not reason:
+            if mode == "only_between":
+                reason = f"Only available {start_t.strftime('%H:%M')}–{end_t.strftime('%H:%M')}"
+            else:
+                reason = f"Unavailable {start_t.strftime('%H:%M')}–{end_t.strftime('%H:%M')}"
+
+        slots = list(
+            TimeSlot.objects.filter(
+                configuration_id=configuration_id,
+                day_of_week__in=day_ints,
+                is_active=True,
+                is_lunch_break=False,
+            ).order_by("day_of_week", "slot_number")
+        )
+
+        if not slots:
+            return Response(
+                {"detail": "No active teaching time slots found for the selected configuration and days."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        created_or_updated = 0
+        with transaction.atomic():
+            for slot in slots:
+                if mode == "only_between":
+                    should_block = slot.start_time < start_t or slot.end_time > end_t
+                else:
+                    should_block = slot.start_time < end_t and slot.end_time > start_t
+
+                if should_block:
+                    FacultyAvailability.objects.update_or_create(
+                        faculty_id=faculty_id,
+                        academic_session_id=session_id,
+                        day_of_week=slot.day_of_week,
+                        time_slot_id=slot.id,
+                        defaults={
+                            "is_available": False,
+                            "reason": reason,
+                        },
+                    )
+                    created_or_updated += 1
+
+        return Response(
+            {
+                "blocked_slots": created_or_updated,
+                "total_checked": len(slots),
+                "reason": reason,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=["post"], url_path="clear-faculty")
+    def clear_faculty(self, request):
+        """Delete all availability overrides for a faculty member (optionally scoped to a session)."""
+        faculty_id = request.data.get("faculty")
+        session_id = request.data.get("academic_session")
+        if not faculty_id:
+            return Response({"detail": "faculty is required."}, status=status.HTTP_400_BAD_REQUEST)
+        qs = FacultyAvailability.objects.filter(faculty_id=faculty_id)
+        if session_id:
+            qs = qs.filter(academic_session_id=session_id)
+        deleted, _ = qs.delete()
+        return Response({"deleted": deleted}, status=status.HTTP_200_OK)
 
 
 class RoomAvailabilityViewSet(viewsets.ModelViewSet):
@@ -602,6 +717,121 @@ class CombinedClassGroupViewSet(viewsets.ModelViewSet):
     serializer_class = CombinedClassGroupSerializer
     filterset_fields = ["academic_session", "programme", "semester", "faculty", "subject", "is_active"]
 
+    @action(detail=False, methods=["get"], url_path="faculty-in-session")
+    def faculty_in_session(self, request):
+        """Return all campus faculty members who have mapped classes in the given session (and optional school)."""
+        session_id = request.query_params.get("academic_session")
+        school_id = request.query_params.get("school")
+        qs = FacultyMapping.objects.select_related("faculty", "section", "subject").filter(
+            section__isnull=False,
+            section__programme__isnull=False,
+        )
+        if session_id:
+            session_name = (
+                AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+            )
+            if session_name:
+                qs = qs.filter(academic_session__name__iexact=session_name)
+            else:
+                qs = qs.filter(academic_session_id=session_id)
+        if school_id:
+            qs = qs.filter(section__school_id=school_id)
+
+        # Exclude online / TEST accounts
+        qs = qs.exclude(faculty__kind__iexact="online").exclude(
+            faculty__registration_no__istartswith="TEST"
+        )
+
+        by_fac: dict[int, dict] = {}
+        subj_counts: dict[tuple[int, str], int] = {}
+        for m in qs:
+            fid = m.faculty_id
+            if fid not in by_fac:
+                by_fac[fid] = {
+                    "id": fid,
+                    "name": m.faculty.name,
+                    "registration_no": m.faculty.registration_no,
+                    "mapping_count": 0,
+                    "combinable_count": 0,
+                }
+            by_fac[fid]["mapping_count"] += 1
+            key = (fid, m.subject.subject_code)
+            subj_counts[key] = subj_counts.get(key, 0) + 1
+
+        for (fid, _scode), cnt in subj_counts.items():
+            if cnt >= 2 and fid in by_fac:
+                by_fac[fid]["combinable_count"] += 1
+
+        results = sorted(by_fac.values(), key=lambda x: x["name"].lower())
+        return Response({"count": len(results), "results": results})
+
+    @action(detail=False, methods=["get"], url_path="faculty-mappings")
+    def faculty_mappings(self, request):
+        """Return ALL mapped classes/courses for a faculty in a session so the user can freely combine any 2+."""
+        session_id = request.query_params.get("academic_session")
+        faculty_id = request.query_params.get("faculty")
+        school_id = request.query_params.get("school")
+        if not session_id or not faculty_id:
+            return Response({"count": 0, "results": []})
+
+        qs = FacultyMapping.objects.select_related(
+            "academic_session",
+            "faculty",
+            "subject",
+            "section",
+            "section__school",
+            "section__programme",
+            "section__branch",
+        ).filter(
+            faculty_id=faculty_id,
+            section__isnull=False,
+            section__programme__isnull=False,
+        )
+        session_name = (
+            AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+        )
+        if session_name:
+            qs = qs.filter(academic_session__name__iexact=session_name)
+        else:
+            qs = qs.filter(academic_session_id=session_id)
+        if school_id:
+            qs = qs.filter(section__school_id=school_id)
+
+        existing_mapping_ids = set(
+            CombinedClassGroup.objects.filter(is_active=True).values_list("mappings__id", flat=True)
+        )
+
+        results = []
+        for m in qs.order_by(
+            "section__programme__name",
+            "section__semester",
+            "subject__subject_code",
+            "section__section_name",
+        ):
+            results.append(
+                {
+                    "id": m.id,
+                    "academic_session": m.academic_session_id,
+                    "session_name": m.academic_session.name,
+                    "programme": m.section.programme_id,
+                    "programme_name": m.section.programme.name if m.section.programme else "",
+                    "branch_name": m.section.branch.name if m.section.branch else "",
+                    "semester": m.section.semester,
+                    "section_id": m.section_id,
+                    "section_name": m.section.section_name,
+                    "sub_section_name": m.sub_section_name or "",
+                    "student_count": m.section.student_count,
+                    "subject": m.subject_id,
+                    "subject_code": m.subject.subject_code,
+                    "subject_name": m.subject.subject_name,
+                    "subject_type": m.subject.subject_type,
+                    "faculty": m.faculty_id,
+                    "faculty_name": m.faculty.name,
+                    "already_combined": m.id in existing_mapping_ids,
+                }
+            )
+        return Response({"count": len(results), "results": results})
+
     @action(detail=False, methods=["get"], url_path="candidates")
     def candidates(self, request):
         """Return all (session, programme, semester, subject, faculty) groups with 2+ mapped sections."""
@@ -617,6 +847,7 @@ class CombinedClassGroupViewSet(viewsets.ModelViewSet):
         session_id = request.query_params.get("academic_session")
         programme_id = request.query_params.get("programme")
         semester = request.query_params.get("semester")
+        faculty_id = request.query_params.get("faculty")
         if session_id:
             session_name = (
                 AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
@@ -629,6 +860,8 @@ class CombinedClassGroupViewSet(viewsets.ModelViewSet):
             qs = qs.filter(section__programme_id=programme_id)
         if semester:
             qs = qs.filter(section__semester=semester)
+        if faculty_id:
+            qs = qs.filter(faculty_id=faculty_id)
 
         groups: dict[tuple, list[FacultyMapping]] = {}
         for m in qs.order_by("section__section_name"):
@@ -856,6 +1089,8 @@ class DynamicFilterOptionsAPIView(APIView):
         school_id = request.query_params.get("school")
         programme_id = request.query_params.get("programme")
         branch_id = request.query_params.get("branch")
+        batch = (request.query_params.get("batch") or "").strip()
+        semester = (request.query_params.get("semester") or "").strip()
 
         all_sections = Section.objects.all()
         school_ids = (
@@ -883,41 +1118,116 @@ class DynamicFilterOptionsAPIView(APIView):
             many=True,
         ).data
 
-        session_qs = branch_qs.filter(branch_id=branch_id) if branch_id else branch_qs
-        session_ids = (
-            session_qs.exclude(academic_session_id__isnull=True)
-            .values_list("academic_session_id", flat=True)
-            .distinct()
-        )
-        # Deduplicate sessions case-insensitively (e.g. july-december-2026 vs JULY-DECEMBER-2026)
-        seen_session_names: set[str] = set()
-        unique_session_objs = []
-        for sess in AcademicSession.objects.filter(id__in=session_ids).order_by("name", "id"):
-            key = sess.name.strip().lower()
-            if key not in seen_session_names:
-                seen_session_names.add(key)
-                unique_session_objs.append(sess)
-        sessions = AcademicSessionSerializer(unique_session_objs, many=True).data
-
-        sem_qs = session_qs
-        if session_id:
-            session_name = (
-                AcademicSession.objects.filter(pk=session_id).values_list("name", flat=True).first()
+        batch_qs = branch_qs.filter(branch_id=branch_id) if branch_id else branch_qs
+        batches = sorted(
+            set(
+                batch_qs.exclude(batch__isnull=True)
+                .exclude(batch="")
+                .values_list("batch", flat=True)
+                .distinct()
             )
-            if session_name:
-                sem_qs = sem_qs.filter(academic_session__name__iexact=session_name)
-            else:
-                sem_qs = sem_qs.filter(academic_session_id=session_id)
-        sem_qs = sem_qs.filter(Q(student_count__gt=0) | Q(faculty_mappings__isnull=False))
-        semesters = sorted(
-            set(sem_qs.exclude(semester="").values_list("semester", flat=True).distinct())
         )
+
+        import re
+
+        def _ordinal(n: int) -> str:
+            if 10 <= (n % 100) <= 20:
+                suffix = "th"
+            else:
+                suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+            return f"{n}{suffix}"
+
+        def _sem_sort_key(label: str) -> tuple[int, str]:
+            m = re.search(r"(\d+)", label)
+            return (int(m.group(1)) if m else 999, label)
+
+        # When a batch with a year span is selected, strictly derive that batch's
+        # own semesters (e.g. 2024-2027 -> 1st..6th, 2024-2028 -> 1st..8th) so
+        # semesters from other cohort durations never leak in.
+        all_scope_semesters = set(
+            batch_qs.exclude(semester="").values_list("semester", flat=True).distinct()
+        )
+        semester_set: set[str]
+        if batch:
+            batch_own_semesters = set(
+                batch_qs.filter(batch=batch)
+                .exclude(semester="")
+                .values_list("semester", flat=True)
+                .distinct()
+            )
+            m_span = re.search(r"(\d{4})\s*-\s*(\d{4})", batch)
+            duration_years = int(m_span.group(2)) - int(m_span.group(1)) if m_span else 0
+            if 1 <= duration_years <= 6:
+                uses_year_only = any("year" in s.lower() for s in all_scope_semesters) and not any(
+                    "semester" in s.lower() for s in all_scope_semesters
+                )
+                semester_set = set(batch_own_semesters)
+                if uses_year_only:
+                    for yr_i in range(1, duration_years + 1):
+                        semester_set.add(f"{_ordinal(yr_i)} Year")
+                else:
+                    for sem_i in range(1, duration_years * 2 + 1):
+                        semester_set.add(f"{_ordinal(sem_i)} Semester")
+            else:
+                semester_set = batch_own_semesters or all_scope_semesters
+        else:
+            semester_set = all_scope_semesters
+        semesters = sorted(semester_set, key=_sem_sort_key)
+
+        # Narrow mapped sessions by selected Batch and Semester;
+        # if that exact Batch + Semester has no sections yet, derive the exact
+        # cohort session (e.g. batch 2026-2030 + 3rd Sem -> july-december-2027)
+        # from AcademicSession before falling back to semester-only mapping.
+        session_qs = batch_qs.filter(batch=batch) if batch else batch_qs
+        projected_session_objs = []
+        if semester:
+            sem_session_qs = session_qs.filter(semester=semester)
+            if sem_session_qs.exists():
+                session_qs = sem_session_qs
+            elif batch:
+                import re
+
+                m_year = re.search(r"(\d{4})", batch)
+                m_sem = re.search(r"(\d+)", semester)
+                if m_year and m_sem:
+                    start_year = int(m_year.group(1))
+                    sem_num = int(m_sem.group(1))
+                    if sem_num % 2 == 1:
+                        expected_name = f"july-december-{start_year + (sem_num - 1) // 2}"
+                    else:
+                        expected_name = f"january-june-{start_year + sem_num // 2}"
+                    projected_session_objs = list(
+                        AcademicSession.objects.filter(name__iexact=expected_name).order_by("name", "id")
+                    )
+                if not projected_session_objs:
+                    session_qs = batch_qs.filter(semester=semester)
+            else:
+                session_qs = batch_qs.filter(semester=semester)
+
+        if projected_session_objs:
+            unique_session_objs = projected_session_objs[:1]
+        else:
+            session_ids = (
+                session_qs.exclude(academic_session_id__isnull=True)
+                .values_list("academic_session_id", flat=True)
+                .distinct()
+            )
+            # Deduplicate sessions case-insensitively (e.g. july-december-2026 vs JULY-DECEMBER-2026)
+            seen_session_names: set[str] = set()
+            unique_session_objs = []
+            for sess in AcademicSession.objects.filter(id__in=session_ids).order_by("name", "id"):
+                key = sess.name.strip().lower()
+                if key not in seen_session_names:
+                    seen_session_names.add(key)
+                    unique_session_objs.append(sess)
+        sessions = AcademicSessionSerializer(unique_session_objs, many=True).data
 
         return Response(
             {
                 "schools": schools,
                 "programmes": programmes,
                 "branches": branches,
+                "batches": batches,
                 "sessions": sessions,
                 "semesters": semesters,
             }
