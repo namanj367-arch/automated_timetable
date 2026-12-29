@@ -472,9 +472,16 @@ class CombinedClassGroupSerializer(serializers.ModelSerializer):
         faculty = attrs.get("faculty")
         if len(mappings) < 2:
             raise serializers.ValidationError("Select at least 2 classes/sections to combine.")
+        semesters = set()
         for m in mappings:
             if faculty and m.faculty_id != faculty.id:
                 raise serializers.ValidationError("All selected mappings must belong to the same faculty.")
+            if m.section and m.section.semester:
+                semesters.add(m.section.semester.strip().lower())
+        if len(semesters) > 1:
+            raise serializers.ValidationError(
+                "All selected classes must belong to the same semester. Different programmes are allowed, but different semesters cannot be combined."
+            )
         return attrs
 
 

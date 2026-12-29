@@ -350,9 +350,27 @@ export function TimeSlotsPage() {
   }, [loadFwMappings]);
 
   const handleToggleFwMapping = (mappingId: number) => {
-    setFwSelectedIds((prev) =>
-      prev.includes(mappingId) ? prev.filter((id) => id !== mappingId) : [...prev, mappingId],
-    );
+    const target = fwMappings.find((m) => m.id === mappingId);
+    if (!target) return;
+    setFwSelectedIds((prev) => {
+      if (prev.includes(mappingId)) {
+        return prev.filter((id) => id !== mappingId);
+      }
+      if (prev.length > 0) {
+        const lockedItem = fwMappings.find((m) => m.id === prev[0]);
+        if (
+          lockedItem &&
+          lockedItem.semester.trim().toLowerCase() !== target.semester.trim().toLowerCase()
+        ) {
+          setError(
+            `Only same-semester classes can be combined. Uncheck ${lockedItem.semester} classes first to select ${target.semester}.`,
+          );
+          return prev;
+        }
+      }
+      setError(null);
+      return [...prev, mappingId];
+    });
   };
 
   const handleCombineFwSelected = async () => {
@@ -362,6 +380,13 @@ export function TimeSlotsPage() {
     }
     const chosen = fwMappings.filter((m) => fwSelectedIds.includes(m.id));
     if (chosen.length < 2) return;
+    const distinctSems = new Set(chosen.map((c) => c.semester.trim().toLowerCase()));
+    if (distinctSems.size > 1) {
+      setError(
+        'Only same-semester classes can be combined. Different programmes are allowed, but different semesters cannot be combined.',
+      );
+      return;
+    }
     const primary = chosen[0];
     setFwCombining(true);
     setError(null);
@@ -1326,8 +1351,22 @@ export function TimeSlotsPage() {
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs text-slate-600">
-                        Showing all <strong>{fwMappings.length}</strong> assigned course(s). Check any{' '}
-                        <strong>2 or more</strong> classes to combine them together.
+                        {fwSelectedIds.length > 0 ? (
+                          (() => {
+                            const lockedSem = fwMappings.find((x) => x.id === fwSelectedIds[0])?.semester;
+                            return (
+                              <>
+                                Combining <strong className="text-indigo-700">{lockedSem}</strong>{' '}
+                                classes — different programmes allowed, different semesters disabled.
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            Showing all <strong>{fwMappings.length}</strong> assigned course(s). Check any{' '}
+                            <strong>2 or more</strong> classes from the <strong>same semester</strong> (same or different programmes).
+                          </>
+                        )}
                       </span>
                       <button
                         type="button"
@@ -1356,63 +1395,88 @@ export function TimeSlotsPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 bg-white">
-                          {fwMappings.map((m) => {
-                            const checked = fwSelectedIds.includes(m.id);
-                            return (
-                              <tr
-                                key={m.id}
-                                onClick={() => handleToggleFwMapping(m.id)}
-                                className={`cursor-pointer transition ${
-                                  checked ? 'bg-indigo-50/60' : 'hover:bg-slate-50'
-                                }`}
-                              >
-                                <td className="px-3 py-2.5 text-center">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => handleToggleFwMapping(m.id)}
-                                    onClick={(e) => e.stopPropagation()}
-                                  />
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <div className="font-semibold text-slate-900">{m.subject_code}</div>
-                                  <div className="text-slate-600">{m.subject_name}</div>
-                                </td>
-                                <td className="px-3 py-2.5 text-slate-600">
-                                  {m.subject_type || '—'}
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <div className="font-medium text-slate-900">{m.programme_name}</div>
-                                  {m.branch_name && (
-                                    <div className="text-slate-500">{m.branch_name}</div>
-                                  )}
-                                </td>
-                                <td className="px-3 py-2.5 text-slate-700">{m.semester}</td>
-                                <td className="px-3 py-2.5">
-                                  <span className="font-semibold text-slate-900">
-                                    {m.section_name}
-                                    {m.sub_section_name ? ` (${m.sub_section_name})` : ''}
-                                  </span>
-                                  {m.student_count > 0 && (
-                                    <span className="ml-1 text-slate-500">
-                                      ({m.student_count})
+                          {(() => {
+                            const lockedSem =
+                              fwSelectedIds.length > 0
+                                ? fwMappings
+                                    .find((x) => x.id === fwSelectedIds[0])
+                                    ?.semester.trim()
+                                    .toLowerCase() || ''
+                                : '';
+                            return fwMappings.map((m) => {
+                              const checked = fwSelectedIds.includes(m.id);
+                              const wrongSemester =
+                                Boolean(lockedSem) &&
+                                !checked &&
+                                m.semester.trim().toLowerCase() !== lockedSem;
+                              return (
+                                <tr
+                                  key={m.id}
+                                  onClick={() => {
+                                    if (!wrongSemester) handleToggleFwMapping(m.id);
+                                  }}
+                                  title={
+                                    wrongSemester
+                                      ? 'Only same-semester classes can be combined (different programmes allowed).'
+                                      : undefined
+                                  }
+                                  className={`transition ${
+                                    checked
+                                      ? 'cursor-pointer bg-indigo-50/60'
+                                      : wrongSemester
+                                        ? 'cursor-not-allowed bg-slate-50/70 opacity-45'
+                                        : 'cursor-pointer hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <td className="px-3 py-2.5 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={wrongSemester}
+                                      onChange={() => handleToggleFwMapping(m.id)}
+                                      onClick={(e) => e.stopPropagation()}
+                                    />
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="font-semibold text-slate-900">{m.subject_code}</div>
+                                    <div className="text-slate-600">{m.subject_name}</div>
+                                  </td>
+                                  <td className="px-3 py-2.5 text-slate-600">
+                                    {m.subject_type || '—'}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="font-medium text-slate-900">{m.programme_name}</div>
+                                    {m.branch_name && (
+                                      <div className="text-slate-500">{m.branch_name}</div>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-slate-700">{m.semester}</td>
+                                  <td className="px-3 py-2.5">
+                                    <span className="font-semibold text-slate-900">
+                                      {m.section_name}
+                                      {m.sub_section_name ? ` (${m.sub_section_name})` : ''}
                                     </span>
-                                  )}
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  {m.already_combined ? (
-                                    <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                                      Combined
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                                      Single
-                                    </span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
+                                    {m.student_count > 0 && (
+                                      <span className="ml-1 text-slate-500">
+                                        ({m.student_count})
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    {m.already_combined ? (
+                                      <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                        Combined
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                        Single
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()}
                         </tbody>
                       </table>
                     </div>
